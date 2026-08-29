@@ -1,0 +1,458 @@
+# TrailerBuddharr — Automated trailer enlightenment
+
+![TrailerBuddharr](.github/trailerbuddharr.png)
+
+TrailerBuddharr is a Radarr companion that finds a language-specific YouTube
+trailer for each movie via TMDB, downloads it next to the film as
+`<movie>-trailer.mp4`, and refreshes Jellyfin so it plays. It is driven
+by Radarr webhooks or an on-demand library sync, tracks state in SQLite,
+and comes with a small web UI.
+
+## Features
+
+- Radarr webhook (import, movie delete, file delete)
+- Automatic trailer download on import
+- Downloads the trailer as a local `<movie>-trailer.mp4` (yt-dlp + ffmpeg)
+- Radarr API sync: import existing movies, prune removed ones (manual
+  button + automatic every `SYNC_INTERVAL_HOURS`, default 24 h)
+- Optional Jellyfin metadata refresh so the local trailer is picked up
+- Language-aware TMDB lookup (configurable, e.g. `de-DE` then `de`)
+- Prefer official trailers
+- SQLite state/history
+- WebUI with live filter (title / TMDB id / status / date range) and
+  multi-select; the date filter matches on the Radarr import date or the
+  movie release date, with 24h / 7d / 30d presets or a custom range
+- Reset a movie (delete its trailer file + result, back to "New")
+- Downloads run in the background with a live progress bar and cancel
+- Download per movie, or in bulk for the selected / all new movies
+- Optional WebUI login (login form + logout, cookie session)
+- No Python installation required on the Docker host
+
+> The NFO `<trailer>` writer still exists in the code but is commented
+> out: a local trailer file is what Jellyfin/Kodi/Plex actually play, and
+> the NFO tag only ever added a second (usually English) entry to the
+> player's trailer picker.
+
+## Setup
+
+1. Get a TMDB **API Read Access Token**: create a free account at
+   [themoviedb.org](https://www.themoviedb.org/), then open
+   [Settings → API](https://www.themoviedb.org/settings/api) and copy the
+   *API Read Access Token* (the long `eyJ…` string — **not** the short
+   v3 "API Key").
+2. Put it into your `.env`:
+
+   `TMDB_TOKEN=...`
+
+3. Add the `trailerbuddharr` service from `docker-compose.example.yml`
+   to your existing compose file. Adapt the external network/volume names
+   if necessary. It pulls the prebuilt multi-arch image
+   `ghcr.io/foorschtbar/trailerbuddharr:latest` (linux/amd64 + linux/arm64) —
+   to build locally instead, drop the `image:` line and add
+   `build: ./trailerbuddharr`.
+4. Start:
+
+   `docker compose pull trailerbuddharr`
+   `docker compose up -d trailerbuddharr`
+
+5. Check:
+
+   `docker logs trailerbuddharr`
+   `curl http://localhost:8080/health` (from a suitable network context)
+
+## Radarr
+
+In Radarr:
+
+Settings -> Connect -> + -> Webhook
+
+- **URL:** `http://trailerbuddharr:8080/webhook/YOUR_TRAILERBUDDHARR_API_KEY`
+  (the API key is the last path segment)
+- **Method:** `POST`
+- **Triggers:** enable **On Import** (labelled "On File Import" /
+  "On Import Complete" in some Radarr versions), **On Movie Delete**, and
+  **On Movie File Delete**
+
+Radarr's *Test* button sends an `eventType: "Test"` payload; the service
+replies `200 {"ok": true}`.
+
+Handled events (Radarr sends `eventType` at the top level of the JSON):
+
+| `eventType`       | Effect |
+|-------------------|--------|
+| `Download`        | Import/upgrade — adds or updates the movie, then downloads its trailer. Payload carries `movie` (`id`, `tmdbId`, `title`, `year`), optional `remoteMovie` (`tmdbId` fallback) and `movieFile.path` (absolute path as Radarr sees it). |
+| `MovieDelete`     | Movie removed from Radarr — deletes it from TrailerBuddharr. |
+| `MovieFileDelete` | File removed but movie kept — resets the movie to `pending` and forgets the previous trailer result. |
+| `Test`            | Replies `200 {"ok": true}`. |
+| everything else (`Grab`, `Rename`, `MovieAdded`, `Health`, …) | `200 {"ignored": true}`. |
+
+## Radarr API sync
+
+The webhook only covers movies imported *after* TrailerBuddharr is running.
+To backfill everything already in Radarr, configure the Radarr API:
+
+```env
+RADARR_URL=http://radarr:7878        # include Radarr's URL base if set, e.g. http://radarr:7878/radarr
+RADARR_API_KEY=your_radarr_api_key   # Radarr -> Settings -> General -> API Key
+```
+
+Then use the **Fetch from Radarr** button in the WebUI, or call
+`POST /api/sync`. It:
+
+- adds every Radarr movie that has a file (status `pending`, shown as *New*),
+- refreshes title / year / tmdbId / file path / import date / release
+  date on movies already known,
+- deletes local movies Radarr no longer has,
+- does **not** download trailers — run *Download all new*
+  (`POST /api/download-all`) afterwards.
+
+Response: `{"added": N, "updated": N, "pruned": N, "radarr_total": N}`.
+
+It also runs automatically every `SYNC_INTERVAL_HOURS` hours (default `24`,
+set `0` to disable) once the Radarr API is configured — a safety net for
+when the webhook is missing or was added late. The scheduled run fetches
+the list only; it does not download trailers.
+
+## Trailer download
+
+After a trailer is found, TrailerBuddharr downloads it with `yt-dlp` as
+`<movie file stem>-trailer.mp4` in the movie's folder (H.264/AAC mp4 when
+available, otherwise best up to `TRAILER_MAX_HEIGHT`, default 1080p). The
+image ships `ffmpeg` for the muxing.
+
+Jellyfin, Kodi and Plex all play a **local** trailer file before any
+online URL, so this is what makes the trailer in your language actually
+play instead of whatever the metadata provider picked. The download is
+best-effort. Set `DOWNLOAD_TRAILERS=false` to disable it.
+
+A movie is `downloaded` only once the local trailer file exists;
+otherwise it ends as `not_found` (TMDB has no trailer) or `error`. The
+failure reason is stored in `movies.download_error` and shown in the
+WebUI (e.g. the yt-dlp message, "No movie file path known", or
+"Download disabled"); re-running the download clears it on success.
+
+## Jellyfin refresh
+
+Configure the Jellyfin API and TrailerBuddharr triggers a targeted metadata
+refresh for the movie right after the download, so Jellyfin notices the
+new local trailer without waiting for its next library scan:
+
+```env
+JELLYFIN_URL=http://jellyfin:8096   # base URL, no trailing /
+JELLYFIN_API_KEY=...                # Jellyfin -> Dashboard -> API Keys -> +
+```
+
+The movie is matched by TMDB id (`ProviderIds.Tmdb`), falling back to the
+file path. TrailerBuddharr then calls `POST /Items/{id}/Refresh` (no image
+refresh, nothing replaced). It is best-effort: failures are logged as a
+`WARNING` and never fail the download. If `JELLYFIN_URL` /
+`JELLYFIN_API_KEY` are unset, this step is skipped.
+
+## Important path mapping
+
+Radarr (webhook and API) reports the movie file path as *it* sees it, and
+TrailerBuddharr writes `<movie>-trailer.mp4` next to that file — so the
+TrailerBuddharr container must see the same path **and have write access**.
+
+In this setup both containers mount the same `media_storage` volume at
+`/media`, so paths such as `/media/movies/...` are valid and writable.
+
+If Radarr uses a different internal path, align the mounts. Without a
+matching, writable path the lookup still succeeds but the download is
+logged as a `WARNING` and skipped.
+
+## TMDB
+
+TMDB API documentation:
+https://developer.themoviedb.org/reference/movie-videos
+
+The application should include TMDB attribution according to TMDB's
+terms/requirements when deployed as a user-facing application.
+
+## Current limitation
+
+Trailer candidates come only from what TMDB lists for the movie; there is
+no direct YouTube lookup. If TMDB has no YouTube trailer in the requested
+(or fallback) language, the movie is marked `not_found`.
+
+## Environment
+
+`TRAILER_LANGUAGE` picks the language TrailerBuddharr asks TMDB for. It
+tries the specific locale first, then the base language (e.g. `de-DE`
+then `de`), and prefers official trailers. Any TMDB language works;
+accepted spellings include:
+
+- friendly names: `german`, `english`, `french`, `spanish`, `italian`,
+  `dutch`, `polish`
+- locale / language codes: `de-DE`, `en-US`, `fr-FR`, `pt-BR`, `ja`, …
+
+Unmapped values are passed straight to TMDB as `<value>` then
+`<value before "-">`. Default: `en-US` (set it in your compose / `.env`).
+
+`DOWNLOAD_TRAILERS` (default `true`) — download the trailer as a local
+`<movie>-trailer.mp4`. `TRAILER_MAX_HEIGHT` (default `1080`) caps the
+resolution.
+
+`SYNC_INTERVAL_HOURS` (default `24`) — how often the movie list is
+auto-fetched from Radarr. `0` disables the scheduler (the manual
+*Fetch from Radarr* button still works). No effect without the Radarr API.
+
+`LOG_LEVEL` (default `INFO`) controls log verbosity. Trailer downloads,
+Radarr syncs and webhook events are logged to stdout; failures are logged
+at `ERROR`/`WARNING` and also stored on the movie (shown in the WebUI).
+
+## Container user / data volume
+
+The image runs as a non-root user (`uid:gid` `1000:1000`), matching the
+`media_storage` CIFS mount options. If you bind-mount a host directory at
+`/data` (the SQLite DB), make sure it is writable by `1000:1000`, e.g.
+`chown -R 1000:1000 ./data/trailerbuddharr` once.
+
+## Container image
+
+A GitHub Actions workflow (`.github/workflows/docker-publish.yml`) builds a
+multi-arch image (`linux/amd64`, `linux/arm64`) and pushes it to the GitHub
+Container Registry on every push to `master` (rolling `latest`):
+
+```
+ghcr.io/foorschtbar/trailerbuddharr:latest
+ghcr.io/foorschtbar/trailerbuddharr:sha-<commit>   # pin a specific build
+```
+
+It authenticates with the built-in `GITHUB_TOKEN` (no secrets to configure);
+pull requests build both architectures but do not push.
+
+## API
+
+Health:
+
+`GET /health`
+
+Compact status:
+
+`GET /api/status`
+
+Statistics for dashboards/Homepage:
+
+`GET /api/stats`
+
+Example response:
+
+```json
+{
+  "service": "TrailerBuddharr",
+  "language": "de-DE",
+  "total_movies": 1247,
+  "downloaded": 902,
+  "downloading": 0,
+  "no_trailer": 345,
+  "pending": 300,
+  "not_found": 287,
+  "errors": 8,
+  "running": false,
+  "last_download": "2026-08-29T14:03:11",
+  "last_sync": "2026-08-29T13:55:02"
+}
+```
+
+`downloaded` = movies with a local trailer file, `no_trailer` =
+`total_movies - downloaded` (the "still to do" number for a dashboard),
+`downloading` = movies in the current job. `last_download` is the most
+recent download attempt, `last_sync` the last successful Radarr sync
+(both `null` if never run).
+
+The bundled `homepage-services.yaml` maps `total_movies` / `downloaded` /
+`no_trailer` / `downloading` for a Homepage `customapi` widget.
+
+### Trailer downloads
+
+`POST /api/movies/{id}/download`, `POST /api/movies/download`
+(`{"ids": [...]}`) and `POST /api/download-all` do not block: they queue
+the work on a single background worker and return
+`{"started": true, "total": N}` (or `409` if a download is already
+running).
+
+Poll `GET /api/progress` for
+`{running, kind, total, done, downloaded, current, cancelled}`; the WebUI
+shows a progress bar with a cancel button, marks only the clicked button
+as busy, and reconnects to a running job on reload. `POST /api/download/cancel`
+stops the job after the current movie finishes.
+
+Trigger a Radarr import/prune sync:
+
+`POST /api/sync`
+
+### Reset a movie
+
+`POST /api/movies/{id}/reset` deletes the movie's trailer — the local
+`<name>-trailer.*` file and the stored YouTube result — and sets the
+movie back to `pending` so it is picked up by the next search /
+"download all new". Returns `{"reset": true, "file_removed": <bool>}`. In the
+WebUI this is the **Reset** button, shown on movies that are
+`Downloaded`, `Not found` or `Error`.
+
+## Homepage
+
+`homepage-services.yaml` is a ready-made [Homepage](https://gethomepage.dev)
+entry — a `customapi` widget on `/api/stats` (send the API key as the
+`X-API-Key` header) showing Trailers / Missing / Not Found / Errors. The icon is
+served by TrailerBuddharr itself at `GET /icon.png` (no auth), so `icon:`
+just points at that URL. (`GET /logo.svg` still redirects there for older
+configs.)
+
+`/api/stats` needs a valid `X-API-Key` (or session); if you expose it
+publicly without a key, protect it with your reverse-proxy middleware.
+
+
+## API key
+
+Set `TRAILERBUDDHARR_API_KEY` in `.env`.
+
+The following endpoints require the `X-API-Key` header when an API key is
+configured:
+
+- `GET /api/stats`
+- `GET /api/status`
+- `GET /api/progress`
+- `POST /api/movies/{id}/download`
+- `POST /api/movies/{id}/reset`
+- `POST /api/movies/download` (body: `{"ids": [1, 2, 3]}` — download selected)
+- `POST /api/download-all`
+- `POST /api/download/cancel`
+- `POST /api/sync`
+
+The Radarr webhook uses the same key but carries it in the URL path
+instead of a header (Radarr cannot send custom headers reliably):
+
+- `POST /webhook/{apikey}`
+
+Example:
+
+```bash
+curl \
+  -H "X-API-Key: your-secret-key" \
+  https://media.example.com/trailer/api/stats
+```
+
+The WebUI uses its own login form (see below); its in-page buttons call
+the API through that same browser session (cookie).
+
+## Reverse proxy / subdirectory
+
+The service is configured with:
+
+`ROOT_PATH=/trailer`
+
+This is important when it is exposed as:
+
+`https://media.example.com/trailer`
+
+FastAPI then generates/uses the correct `/trailer/...` paths instead of
+trying to access `/api/...` at the domain root.
+
+Traefik should forward `/trailer` to the container without stripping the
+prefix. Do not add a `StripPrefix` middleware with this configuration.
+
+
+## WebUI login
+
+Set a username and password to put a login form in front of the WebUI:
+
+```env
+WEBUI_USERNAME=admin
+WEBUI_PASSWORD=change-this-to-a-long-random-password
+# signs the session cookie; set a fixed random value so logins survive
+# restarts (a random one is generated per process otherwise)
+SESSION_SECRET=$(openssl rand -hex 32)
+```
+
+If both username and password are empty **and no API key is set**, the UI
+is open (no login). If an API key is set without a login, `GET /` returns
+`403` — configure a login alongside any API key.
+
+- `GET /login` — the form; `POST /login` sets a signed, HTTP-only session
+  cookie (`tb_session`, 30-day lifetime) and redirects to the app.
+- `POST /logout` — the **Log out** button in the header; clears the cookie.
+- Unauthenticated requests to `/` redirect to `/login`; unauthenticated
+  `/api/*` requests get `401`.
+
+Machine clients (Homepage, scripts) keep using the `X-API-Key` header and
+never touch the login flow. HTTPS is strongly recommended for a
+public deployment — the cookie is marked `Secure` when the request
+arrives over HTTPS (directly or via `X-Forwarded-Proto`).
+
+
+## Radarr webhook authentication
+
+The Radarr webhook is a `POST` endpoint that carries the shared
+`TRAILERBUDDHARR_API_KEY` as the last path segment:
+
+`POST /webhook/{apikey}`
+
+Configure Radarr's Webhook Connect entry as:
+
+```text
+URL:
+http://trailerbuddharr:8080/webhook/YOUR_TRAILERBUDDHARR_API_KEY
+
+Method:
+POST
+
+Triggers:
+On Import, On Movie Delete, On Movie File Delete
+```
+
+If `TRAILERBUDDHARR_API_KEY` is not configured, the webhook accepts any
+path segment and performs no authentication.
+
+## Homepage API authentication
+
+Homepage uses the API key as an HTTP header:
+
+```yaml
+headers:
+  X-API-Key: "YOUR_TRAILERBUDDHARR_API_KEY"
+```
+
+Endpoint:
+
+`GET /trailer/api/stats`
+
+The same key authenticates the Radarr webhook (passed in the URL path).
+
+
+## Shared API key
+
+TrailerBuddharr uses **one shared API key** for both Homepage and Radarr:
+
+```env
+TRAILERBUDDHARR_API_KEY=your-long-random-secret
+```
+
+Homepage sends it as:
+
+```yaml
+headers:
+  X-API-Key: "YOUR_TRAILERBUDDHARR_API_KEY"
+```
+
+Radarr sends the same key as the last segment of the webhook URL:
+
+```text
+http://trailerbuddharr:8080/webhook/YOUR_TRAILERBUDDHARR_API_KEY
+```
+
+The Radarr webhook is a `POST` request.
+
+The optional WebUI login is independent of the API key:
+
+```env
+WEBUI_USERNAME=admin
+WEBUI_PASSWORD=your-password
+SESSION_SECRET=your-long-random-hex
+```
+
+If username/password are empty, the WebUI login is disabled. In that
+case the UI is open **only if no API key is configured either** — if an
+API key is set but no login, `GET /` returns `403` (the browser has no
+way to authenticate), so set a login whenever you set an API key.

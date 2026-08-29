@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TrailerBuddharr – Sign in</title>
+<link rel="icon" type="image/png" href="{{ root_path }}/icon.png">
+<style>
+:root {
+  --bg: #181a1b; --panel: #242628; --border: #383b3d; --text: #dcdee0;
+  --muted: #8a8f93; --accent: #2b8fc9; --accent-hover: #3aa3df; --err: #e5534b;
+}
+* { box-sizing: border-box; }
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0;
+  background: var(--bg); color: var(--text); display: flex; min-height: 100vh;
+  align-items: center; justify-content: center; }
+form { background: var(--panel); border: 1px solid var(--border); padding: 26px;
+  border-radius: 8px; width: 100%; max-width: 300px; }
+h1 { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 600;
+  margin: 0 0 18px; }
+h1 img { width: 24px; height: 24px; border-radius: 5px; object-fit: contain; }
+label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 4px;
+  text-transform: uppercase; letter-spacing: .04em; }
+input { width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); color: var(--text); font: inherit; }
+input:focus { outline: none; border-color: var(--accent); }
+button { margin-top: 20px; width: 100%; padding: 9px; cursor: pointer; border: 0;
+  border-radius: 6px; background: var(--accent); color: #fff; font: inherit; }
+button:hover { background: var(--accent-hover); }
+.error { margin-top: 14px; color: var(--err); font-size: 13px; }
+</style>
+</head>
+<body>
+<form method="post" action="{{ root_path }}/login">
+<h1>
+<img src="{{ root_path }}/icon.png" alt="" aria-hidden="true">
+TrailerBuddharr
+</h1>
+<label for="username">Username</label>
+<input id="username" name="username" autocomplete="username" autofocus required>
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
+</form>
+</body>
+</html>

@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TrailerBuddharr</title>
+<link rel="icon" type="image/png" href="{{ root_path }}/icon.png">
+<style>
+:root {
+  --bg: #181a1b;
+  --panel: #242628;
+  --panel-2: #2c2f31;
+  --border: #383b3d;
+  --text: #dcdee0;
+  --muted: #8a8f93;
+  --accent: #2b8fc9;
+  --accent-hover: #3aa3df;
+  --ok: #3fb950;
+  --warn: #d6a441;
+  --err: #e5534b;
+  --info: #4c9ed9;
+}
+* { box-sizing: border-box; }
+body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0;
+  background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.45; }
+.container { max-width: 1300px; margin: 0 auto; padding: 20px 20px 60px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  margin-bottom: 20px; }
+.brand { display: flex; align-items: center; gap: 14px; }
+.brand-icon { width: 64px; height: 64px; border-radius: 5px; object-fit: contain; flex: none; }
+h1 { font-size: 18px; font-weight: 600; margin: 0; }
+.tagline { margin: 3px 0 0; color: var(--muted); font-size: 13px; font-weight: 400; }
+
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  padding: 14px 16px; margin-bottom: 14px; }
+
+/* stats */
+.stats { display: flex; flex-wrap: wrap; gap: 22px; }
+.stat { display: flex; flex-direction: column; gap: 2px; }
+.stat b { font-size: 18px; font-weight: 600; }
+.stat span { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+
+/* controls */
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+button { font: inherit; padding: 7px 14px; cursor: pointer; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--panel-2); color: var(--text); }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button.btn-busy { color: transparent; position: relative; }
+button.btn-busy::after { content: "…"; position: absolute; inset: 0; display: flex;
+  align-items: center; justify-content: center; color: var(--text); }
+
+input[type=search], input[type=text], input[type=password], input[type=date], select {
+  font: inherit; padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); color: var(--text); }
+input[type=search] { width: 260px; }
+input:focus, select:focus { outline: none; border-color: var(--accent); }
+select:disabled, input:disabled { opacity: .5; cursor: not-allowed; }
+
+.datesel { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+button.danger:hover:not(:disabled) { border-color: var(--err); color: var(--err); }
+
+.filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.filters label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 13px;
+  color: var(--muted); user-select: none; }
+.filters input { accent-color: var(--accent); }
+.filters label:has(input:checked) { color: var(--text); border-color: #4a4e50; background: var(--panel-2); }
+
+#count { color: var(--muted); font-size: 12px; margin-left: auto; }
+
+/* progress */
+.progress { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--panel-2); font-size: 13px; }
+.progress-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pbar { margin-top: 8px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.pbar > span { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
+
+/* table */
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border);
+  vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+  font-weight: 600; }
+th:first-child, td:first-child { width: 1%; white-space: nowrap; }
+td:last-child, th:last-child { width: 1%; white-space: nowrap; text-align: right; }
+tbody tr:hover { background: var(--panel-2); }
+input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
+
+.title { font-weight: 600; }
+.year { color: var(--muted); font-weight: 400; }
+.meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+.state { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; }
+.state::before { content: ""; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--muted); flex: none; }
+.state.downloaded::before  { background: var(--ok); }
+.state.not_found::before    { background: var(--warn); }
+.state.error::before        { background: var(--err); }
+.state.downloading::before  { background: var(--info); }
+.state-line { margin-top: 3px; color: var(--muted); font-size: 12px; }
+.state-line.err { color: var(--err); }
+.state-line.ok { color: var(--ok); }
+</style>
+</head>
+<body>
+<div class="container">
+
+<div class="topbar">
+<div class="brand">
+<img class="brand-icon" src="{{ root_path }}/icon.png" alt="" aria-hidden="true">
+<div>
+<h1>TrailerBuddharr</h1>
+<p class="tagline">Automated trailer enlightenment.</p>
+</div>
+</div>
+{% if auth_configured %}
+<form method="post" action="{{ root_path }}/logout"><button type="submit">Log out</button></form>
+{% endif %}
+</div>
+
+<div class="panel">
+<div class="stats">
+<div class="stat"><b>{{ movies|length }}</b><span>Movies</span></div>
+<div class="stat"><b>{{ movies|selectattr("trailer_file")|list|length }}</b><span>Downloaded</span></div>
+<div class="stat"><b>{{ movies|rejectattr("trailer_file")|list|length }}</b><span>New</span></div>
+<div class="stat"><b>{{ movies|selectattr("status", "equalto", "downloading")|list|length }}</b><span>Downloading</span></div>
+<div class="stat"><b>{{ movies|selectattr("status", "equalto", "not_found")|list|length }}</b><span>Not found</span></div>
+<div class="stat"><b>{{ movies|selectattr("status", "equalto", "error")|list|length }}</b><span>Errors</span></div>
+<div class="stat"><b>{{ (last_sync or "—")|replace("T", " ") }}</b><span>Last sync</span></div>
+<div class="stat"><b title="TMDB query: {{ trailer_language_codes }} · set via TRAILER_LANGUAGE">{{ trailer_language }}</b><span>Download language</span></div>
+</div>
+<div class="toolbar" style="margin-top:16px">
+<button class="action-btn primary" onclick="downloadAll(this)">Download all new</button>
+{% if radarr_configured %}
+<button class="action-btn" onclick="syncRadarr(this)">Fetch from Radarr</button>
+{% endif %}
+</div>
+<div id="progress" class="progress" hidden>
+<div class="progress-row">
+<span id="progressText">Download running…</span>
+<button id="cancelBtn" onclick="cancelDownload()">Cancel</button>
+</div>
+<div class="pbar"><span id="progressBar"></span></div>
+</div>
+</div>
+
+<div class="panel">
+<div class="toolbar" style="margin-bottom:14px">
+<input type="search" id="q" placeholder="Title or TMDB ID …" oninput="applyFilters()">
+<div class="filters">
+<label><input type="checkbox" class="fstatus" value="downloaded" checked onchange="applyFilters()"> Downloaded</label>
+<label><input type="checkbox" class="fstatus" value="not_found" checked onchange="applyFilters()"> Not found</label>
+<label><input type="checkbox" class="fstatus" value="pending" checked onchange="applyFilters()"> New</label>
+<label><input type="checkbox" class="fstatus" value="downloading" checked onchange="applyFilters()"> Downloading</label>
+<label><input type="checkbox" class="fstatus" value="error" checked onchange="applyFilters()"> Error</label>
+</div>
+<button id="bulkBtn" class="action-btn" onclick="downloadSelected(this)" disabled>Download selection (<span id="selCount">0</span>)</button>
+<span id="count"></span>
+</div>
+
+<div class="toolbar" style="margin-bottom:14px">
+<label class="datesel">Date filter
+<select id="dateField" onchange="onDateFieldChange()">
+<option value="">off</option>
+<option value="radarr">Downloaded in Radarr</option>
+<option value="release">Movie release</option>
+</select>
+</label>
+<select id="datePreset" onchange="onPresetChange()" disabled>
+<option value="">All time</option>
+<option value="1">Last 24 hours</option>
+<option value="7">Last 7 days</option>
+<option value="30">Last 30 days</option>
+<option value="custom">Custom…</option>
+</select>
+<input type="date" id="dateFrom" onchange="applyFilters()" aria-label="From" hidden>
+<span id="dateSep" hidden>–</span>
+<input type="date" id="dateTo" onchange="applyFilters()" aria-label="To" hidden>
+<button id="clearBtn" onclick="clearFilters()" style="margin-left:auto">Clear filters</button>
+</div>
+
+<table>
+<thead>
+<tr>
+<th><input type="checkbox" id="selAll" onchange="toggleAll(this)" aria-label="Select all visible"></th>
+<th>Movie</th>
+<th>Status</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+{% for movie in movies %}
+<tr data-id="{{ movie.id }}" data-status="{{ movie.status }}" data-title="{{ movie.title|lower }}" data-tmdb="{{ movie.tmdb_id or '' }}"
+  data-radarr-date="{{ movie.radarr_file_added.strftime('%Y-%m-%d') if movie.radarr_file_added else '' }}"
+  data-release-date="{{ movie.release_date.strftime('%Y-%m-%d') if movie.release_date else '' }}">
+<td><input type="checkbox" class="rowsel" value="{{ movie.id }}" onchange="updateSel()" aria-label="Select {{ movie.title }}"></td>
+<td>
+<span class="title">{{ movie.title }}</span>{% if movie.year %} <span class="year">{{ movie.year }}</span>{% endif %}
+<div class="meta">TMDB {{ movie.tmdb_id or "—" }}
+{%- if movie.radarr_file_added %} · Radarr {{ movie.radarr_file_added.strftime("%Y-%m-%d") }}{% endif %}
+{%- if movie.release_date %} · Release {{ movie.release_date.strftime("%Y-%m-%d") }}{% endif %}
+</div>
+</td>
+<td>
+<span class="state {{ movie.status }}">
+{%- if movie.status == "downloaded" %}Downloaded
+{%- elif movie.status == "not_found" %}Not found
+{%- elif movie.status == "downloading" %}Downloading…
+{%- elif movie.status == "error" %}Error
+{%- else %}New{% endif -%}
+</span>
+{% if movie.youtube_id %}
+<div class="state-line">
+<a href="{{ movie.youtube_url }}" target="_blank">Watch trailer</a>
+· {{ movie.language or "en" }}{% if movie.official %} · official{% endif %}
+{%- if movie.last_search %} · {{ movie.last_search.strftime("%Y-%m-%d %H:%M") }}{% endif %}
+</div>
+{% endif %}
+{% if movie.status == "error" and (movie.download_error or movie.error) %}
+<div class="state-line err">{{ movie.download_error or movie.error }}</div>
+{% endif %}
+</td>
+<td>
+<button class="action-btn" onclick="downloadMovie({{ movie.id }}, this)">Download</button>
+{% if movie.status in ("downloaded", "not_found", "error") %}
+<button class="action-btn danger" onclick="resetMovie({{ movie.id }}, this)">Reset</button>
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+
+</div>
+
+<script>
+const ROOT = "{{ root_path }}";
+let pollTimer = null;
+
+function onDateFieldChange() {
+    const on = !!document.getElementById("dateField").value;
+    const preset = document.getElementById("datePreset");
+    preset.disabled = !on;
+    if (!on) preset.value = "";
+    onPresetChange();
+}
+
+function onPresetChange() {
+    const preset = document.getElementById("datePreset");
+    const custom = !preset.disabled && preset.value === "custom";
+    for (const id of ["dateFrom", "dateSep", "dateTo"]) {
+        document.getElementById(id).hidden = !custom;
+    }
+    applyFilters();
+}
+
+// null = no date filtering; otherwise {field, from, to} with Date|null bounds
+function dateWindow() {
+    const field = document.getElementById("dateField").value;
+    if (!field) return null;
+    const preset = document.getElementById("datePreset").value;
+    if (!preset) return null;
+    if (preset === "custom") {
+        const f = document.getElementById("dateFrom").value;
+        const t = document.getElementById("dateTo").value;
+        if (!f && !t) return null;
+        return {
+            field,
+            from: f ? new Date(f + "T00:00:00") : null,
+            to: t ? new Date(t + "T23:59:59.999") : null,
+        };
+    }
+    const from = new Date();
+    from.setDate(from.getDate() - Number(preset));
+    return {field, from, to: null};
+}
+
+function clearFilters() {
+    document.getElementById("q").value = "";
+    document.querySelectorAll(".fstatus").forEach(c => c.checked = true);
+    document.getElementById("dateField").value = "";
+    document.getElementById("datePreset").value = "";
+    document.getElementById("dateFrom").value = "";
+    document.getElementById("dateTo").value = "";
+    onDateFieldChange();  // re-syncs the date controls, then applyFilters()
+}
+
+function applyFilters() {
+    const q = document.getElementById("q").value.trim().toLowerCase();
+    const active = new Set(
+        [...document.querySelectorAll(".fstatus:checked")].map(c => c.value)
+    );
+    const dw = dateWindow();
+    const rows = document.querySelectorAll("tbody tr");
+    let visible = 0;
+    rows.forEach(tr => {
+        const matchText = !q
+            || tr.dataset.title.includes(q)
+            || String(tr.dataset.tmdb).includes(q);
+        let matchDate = true;
+        if (dw) {
+            const raw = dw.field === "radarr"
+                ? tr.dataset.radarrDate : tr.dataset.releaseDate;
+            if (!raw) {
+                matchDate = false;
+            } else {
+                const d = new Date(raw + "T12:00:00");
+                if (dw.from && d < dw.from) matchDate = false;
+                if (dw.to && d > dw.to) matchDate = false;
+            }
+        }
+        const show = matchText && active.has(tr.dataset.status) && matchDate;
+        tr.hidden = !show;
+        if (show) {
+            visible++;
+        } else {
+            tr.querySelector(".rowsel").checked = false;
+        }
+    });
+    document.getElementById("count").textContent =
+        `${visible} / ${rows.length}`;
+    document.getElementById("selAll").checked = false;
+    updateSel();
+}
+
+function toggleAll(box) {
+    document.querySelectorAll("tbody tr:not([hidden]) .rowsel")
+        .forEach(cb => cb.checked = box.checked);
+    updateSel();
+}
+
+function updateSel() {
+    const n = document.querySelectorAll(".rowsel:checked").length;
+    document.getElementById("selCount").textContent = n;
+    const b = document.getElementById("bulkBtn");
+    b.disabled = b.classList.contains("btn-busy") || n === 0;
+}
+
+// only the clicked button gets the busy state, not every action button
+function markBusy(btn, on) {
+    if (!btn) return;
+    btn.classList.toggle("btn-busy", on);
+    btn.disabled = on;
+    if (btn.id === "bulkBtn" && !on) updateSel();
+}
+
+function renderProgress(p) {
+    const box = document.getElementById("progress");
+    box.hidden = false;
+    const label = {movie: "Movie", selected: "Selection", all: "All new"}[p.kind] || "Download";
+    const state = p.cancelled ? " · cancelling" : "";
+    document.getElementById("progressText").textContent =
+        `${label}: ${p.done} / ${p.total}` +
+        (p.current ? ` – ${p.current}` : "") +
+        ` · ${p.downloaded} downloaded` + state;
+    document.getElementById("progressBar").style.width =
+        p.total ? `${Math.round(100 * p.done / p.total)}%` : "0%";
+    document.getElementById("cancelBtn").disabled = !!p.cancelled;
+}
+
+async function cancelDownload() {
+    document.getElementById("cancelBtn").disabled = true;
+    try { await fetch(`${ROOT}/api/download/cancel`, {method: "POST"}); } catch (e) {}
+}
+
+function toLoginIf401(res) {
+    if (res && res.status === 401) {
+        location.href = `${ROOT}/login`;
+        return true;
+    }
+    return false;
+}
+
+function pollProgress() {
+    clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+        let res;
+        try {
+            res = await fetch(`${ROOT}/api/progress`);
+        } catch (e) { return; }
+        if (toLoginIf401(res)) return;
+        const p = await res.json().catch(() => null);
+        if (!p) return;
+        renderProgress(p);
+        if (!p.running) {
+            clearInterval(pollTimer);
+            setTimeout(() => location.reload(), 500);
+        }
+    }, 1000);
+}
+
+async function startDownload(url, body, btn) {
+    markBusy(btn, true);
+    let res;
+    try {
+        res = await fetch(url, {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: body ? JSON.stringify(body) : null,
+        });
+    } catch (e) {
+        alert("Request failed: " + e);
+        markBusy(btn, false);
+        return;
+    }
+    if (toLoginIf401(res)) return;
+    if (res.status === 409) {
+        alert("A download is already running.");
+        markBusy(btn, false);
+        pollProgress();
+        return;
+    }
+    if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        alert("Error: " + (d.detail || res.status));
+        markBusy(btn, false);
+        return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (data.started === false) {   // nothing to do
+        markBusy(btn, false);
+        return;
+    }
+    pollProgress();   // page reloads when the job finishes -> button resets
+}
+
+function downloadMovie(id, btn) {
+    startDownload(`${ROOT}/api/movies/${id}/download`, null, btn);
+}
+
+async function resetMovie(id, btn) {
+    if (!confirm(
+        "Delete the trailer and reset this movie to “New”?\n\n" +
+        "An already downloaded trailer file will be removed from disk."
+    )) return;
+    markBusy(btn, true);
+    let res;
+    try {
+        res = await fetch(`${ROOT}/api/movies/${id}/reset`, {
+            method: "POST", headers: {"Content-Type": "application/json"},
+        });
+    } catch (e) {
+        alert("Request failed: " + e);
+        markBusy(btn, false);
+        return;
+    }
+    if (toLoginIf401(res)) return;
+    if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        alert("Error: " + (d.detail || res.status));
+        markBusy(btn, false);
+        return;
+    }
+    location.reload();
+}
+
+function downloadSelected(btn) {
+    const ids = [...document.querySelectorAll(".rowsel:checked")].map(cb => Number(cb.value));
+    if (!ids.length) return;
+    if (!confirm(`Download ${ids.length} movie(s)?`)) return;
+    startDownload(`${ROOT}/api/movies/download`, {ids}, btn);
+}
+
+function downloadAll(btn) {
+    if (!confirm("Download trailers for all new movies?")) return;
+    startDownload(`${ROOT}/api/download-all`, null, btn);
+}
+
+async function syncRadarr(btn) {
+    if (!confirm("Fetch the movie list from Radarr? Movies Radarr no longer has will be removed.")) return;
+    markBusy(btn, true);
+    let res;
+    try {
+        res = await fetch(`${ROOT}/api/sync`, {method: "POST", headers: {"Content-Type": "application/json"}});
+    } catch (e) {
+        alert("Fetch failed: " + e);
+        markBusy(btn, false);
+        return;
+    }
+    if (toLoginIf401(res)) return;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        alert("Fetch failed: " + (data.detail || res.status));
+        markBusy(btn, false);
+        return;
+    }
+    alert(`Fetch done: ${data.added} new, ${data.updated} updated, ${data.pruned} removed.`);
+    location.reload();
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+    applyFilters();
+    try {
+        const res = await fetch(`${ROOT}/api/progress`);
+        if (toLoginIf401(res)) return;
+        const p = await res.json();
+        if (p.running) pollProgress();
+    } catch (e) { /* ignore */ }
+});
+</script>
+</body>
+</html>

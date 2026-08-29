@@ -1,0 +1,26 @@
+# Keep the build context small — only requirements.txt and app/ are COPYed.
+.git
+.github
+.gitignore
+.dockerignore
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.venv/
+venv/
+*.md
+docker-compose*.yml
+homepage-services.yaml
+.idea/
+.vscode/
+.DS_Store

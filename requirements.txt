@@ -1,0 +1,10 @@
+# Pinned for reproducible builds (docker compose build pulls no newer
+# versions on a whim). Bump deliberately; yt-dlp especially needs a
+# regular bump as YouTube changes.
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+sqlalchemy==2.0.52
+requests==2.34.2
+jinja2==3.1.6
+python-multipart==0.0.32
+yt-dlp==2026.8.19
