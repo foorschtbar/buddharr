@@ -8,6 +8,8 @@ trailer for each movie via TMDB, downloads it next to the film as
 by Radarr webhooks or an on-demand library sync, tracks state in SQLite,
 and comes with a small web UI.
 
+![TrailerBuddharr web UI](.github/screenshot.png)
+
 ## Features
 
 - Radarr webhook (import, movie delete, file delete)
