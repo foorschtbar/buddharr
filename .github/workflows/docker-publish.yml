@@ -5,6 +5,11 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  # Nightly rebuild: requirements.txt is intentionally unpinned, so a fresh
+  # build (cache disabled below) picks up the latest releases - yt-dlp in
+  # particular has to track YouTube changes.
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 env:
@@ -53,5 +58,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Scheduled runs rebuild from scratch so unpinned deps actually
+          # move forward; other runs reuse the layer cache.
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

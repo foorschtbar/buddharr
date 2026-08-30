@@ -214,15 +214,22 @@ The image runs as a non-root user (`uid:gid` `1000:1000`), matching the
 
 A GitHub Actions workflow (`.github/workflows/docker-publish.yml`) builds a
 multi-arch image (`linux/amd64`, `linux/arm64`) and pushes it to the GitHub
-Container Registry on every push to `master` (rolling `latest`):
+Container Registry:
 
 ```
 ghcr.io/foorschtbar/trailerbuddharr:latest
 ghcr.io/foorschtbar/trailerbuddharr:sha-<commit>   # pin a specific build
 ```
 
-It authenticates with the built-in `GITHUB_TOKEN` (no secrets to configure);
-pull requests build both architectures but do not push.
+- **on every push to `master`** — rolling `latest`, reusing the layer cache
+- **nightly (03:00 UTC)** — a full rebuild with the cache disabled, so the
+  unpinned dependencies (see `requirements.txt`) actually move forward and
+  a stale `yt-dlp` can't quietly break trailer downloads
+- **on pull requests** — builds both architectures but does not push
+
+It authenticates with the built-in `GITHUB_TOKEN` (no secrets to configure).
+Pair it with [Watchtower](https://containrrr.dev/watchtower/) or similar to
+pull the nightly image automatically.
 
 ## API
 
