@@ -76,6 +76,71 @@ def delete_trailer(movie_path=None, trailer_file=None) -> bool:
     return removed
 
 
+def youtube_search_enabled() -> bool:
+    """Fallback YouTube search when TMDB lists no trailer. Default on."""
+    return os.environ.get(
+        "YOUTUBE_SEARCH_FALLBACK", "true"
+    ).strip().lower() not in ("0", "false", "no", "off")
+
+
+def search_trailers(query: str, limit: int = 5, exclude=None):
+    """Plain YouTube search (``ytsearch``). Returns a ranked list of
+    ``(video_id, title)`` (best first, at most ``limit``) or ``[]``.
+    Never raises.
+
+    Ranking prefers titles containing "trailer" and a trailer-ish duration
+    over long fan uploads; YouTube's own relevance order is the tie-break.
+    Several are returned so the caller can try the next when one turns out
+    to be private / region-locked / removed. ``exclude`` is an iterable of
+    video ids to drop (e.g. a TMDB pick that already failed).
+    """
+    skip = set(exclude or ())
+    try:
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "noprogress": True,
+            "skip_download": True,
+            "extract_flat": True,
+            "socket_timeout": 30,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch10:{query}", download=False)
+
+        entries = [
+            e
+            for e in (info or {}).get("entries", []) or []
+            if e and e.get("id") and e["id"] not in skip
+        ]
+        if not entries:
+            return []
+
+        def score(item):
+            order, entry = item
+            title = (entry.get("title") or "").lower()
+            duration = entry.get("duration") or 0
+            value = -order  # keep YouTube's relevance order as the base
+            if "trailer" in title:
+                value += 20
+            if "teaser" in title:
+                value += 6
+            if 15 <= duration <= 360:      # typical trailer length
+                value += 12
+            elif duration > 1200:          # 20 min+ is not a trailer
+                value -= 30
+            return value
+
+        ranked = sorted(enumerate(entries), key=score, reverse=True)
+        return [
+            (e["id"], e.get("title") or query) for _, e in ranked[:limit]
+        ]
+    except Exception as exc:  # noqa: BLE001 - never break a trailer search
+        logger.warning(
+            "YouTube search failed (%r): %s", query, _clean_error(exc)
+        )
+        return []
+
+
 def download_trailer(youtube_id: str, movie_path: str):
     """Download the trailer as ``<movie stem>-trailer.mkv`` next to the movie
     so Jellyfin/Kodi/Plex play it as the local trailer.

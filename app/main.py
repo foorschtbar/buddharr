@@ -49,7 +49,7 @@ def _ensure_schema():
             row[1]
             for row in conn.exec_driver_sql("PRAGMA table_info(movies)")
         }
-        for column in ("trailer_file", "download_error"):
+        for column in ("trailer_file", "download_error", "trailer_source"):
             if column not in existing:
                 conn.exec_driver_sql(
                     f"ALTER TABLE movies ADD COLUMN {column} TEXT"
@@ -438,6 +438,7 @@ def reset_movie(movie_id: int):
     movie.youtube_url = None
     movie.language = None
     movie.official = None
+    movie.trailer_source = None
     movie.trailer_file = None
     movie.download_error = None
     movie.error = None
@@ -638,6 +639,7 @@ async def radarr_webhook(apikey: str, request: Request):
         movie.youtube_url = None
         movie.language = None
         movie.official = None
+        movie.trailer_source = None
         movie.movie_path = None
         movie.nfo_path = None
         movie.trailer_file = None

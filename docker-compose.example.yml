@@ -11,6 +11,8 @@ services:
       # Download trailer as local <movie>-trailer.mp4 (image ships ffmpeg)
       - DOWNLOAD_TRAILERS=${DOWNLOAD_TRAILERS:-true}
       - TRAILER_MAX_HEIGHT=${TRAILER_MAX_HEIGHT:-1080}
+      # Fall back to a plain YouTube search when TMDB has no trailer
+      - YOUTUBE_SEARCH_FALLBACK=${YOUTUBE_SEARCH_FALLBACK:-true}
       # Optional WebUI login (login form + logout); empty = open UI
       - WEBUI_USERNAME=${WEBUI_USERNAME:-}
       - WEBUI_PASSWORD=${WEBUI_PASSWORD:-}

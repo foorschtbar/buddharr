@@ -22,6 +22,9 @@ class Movie(Base):
     youtube_url = Column(Text, nullable=True)
     language = Column(String, nullable=True)
     official = Column(Boolean, nullable=True)
+    # "tmdb" (a trailer TMDB listed) or "youtube-search" (fallback: picked
+    # from a plain YouTube search for "<title> <language> trailer").
+    trailer_source = Column(String, nullable=True)
     trailer_file = Column(Text, nullable=True)
     download_error = Column(Text, nullable=True)
 

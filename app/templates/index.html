@@ -219,6 +219,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 <div class="state-line">
 <a href="{{ movie.youtube_url }}" target="_blank">Watch trailer</a>
 · {{ movie.language or "en" }}{% if movie.official %} · official{% endif %}
+{%- if movie.trailer_source == "youtube-search" %} · YouTube search{% endif %}
 {%- if movie.last_search %} · {{ movie.last_search.strftime("%Y-%m-%d %H:%M") }}{% endif %}
 </div>
 {% endif %}

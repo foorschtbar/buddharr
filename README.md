@@ -20,6 +20,7 @@ and comes with a small web UI.
 - Optional Jellyfin metadata refresh so the local trailer is picked up
 - Language-aware TMDB lookup (configurable, e.g. `de-DE` then `de`)
 - Prefer official trailers
+- YouTube-search fallback when TMDB lists no trailer
 - SQLite state/history
 - WebUI with live filter (title / TMDB id / status / date range) and
   multi-select; the date filter matches on the Radarr import date or the
@@ -128,10 +129,21 @@ play instead of whatever the metadata provider picked. The download is
 best-effort. Set `DOWNLOAD_TRAILERS=false` to disable it.
 
 A movie is `downloaded` only once the local trailer file exists;
-otherwise it ends as `not_found` (TMDB has no trailer) or `error`. The
+otherwise it ends as `not_found` (no trailer found at all) or `error`. The
 failure reason is stored in `movies.download_error` and shown in the
 WebUI (e.g. the yt-dlp message, "No movie file path known", or
 "Download disabled"); re-running the download clears it on success.
+
+### YouTube search fallback
+
+When TMDB lists no trailer **or its trailer will not download** (private,
+region-locked, removed…), TrailerBuddharr runs a plain YouTube search for
+`"<title> <language> trailer"` (e.g. *"Dune deutsch trailer"*). Hits are
+ranked — titles containing "trailer" and a trailer-ish length first, then
+YouTube's own order — and tried in turn until one downloads. Such
+trailers show a **· YouTube search** marker in the WebUI (never marked
+`official`). If the pick is wrong, **Reset** the movie to retry it. Set
+`YOUTUBE_SEARCH_FALLBACK=false` to disable and keep TMDB-only behaviour.
 
 ## Jellyfin refresh
 
@@ -173,9 +185,10 @@ terms/requirements when deployed as a user-facing application.
 
 ## Current limitation
 
-Trailer candidates come only from what TMDB lists for the movie; there is
-no direct YouTube lookup. If TMDB has no YouTube trailer in the requested
-(or fallback) language, the movie is marked `not_found`.
+The primary source is what TMDB lists for the movie, ranked by language and
+"official" flag. Only when TMDB has nothing does the plain
+[YouTube search fallback](#youtube-search-fallback) kick in; if that also
+finds nothing the movie is marked `not_found`.
 
 ## Environment
 
@@ -194,6 +207,10 @@ Unmapped values are passed straight to TMDB as `<value>` then
 `DOWNLOAD_TRAILERS` (default `true`) — download the trailer as a local
 `<movie>-trailer.mp4`. `TRAILER_MAX_HEIGHT` (default `1080`) caps the
 resolution.
+
+`YOUTUBE_SEARCH_FALLBACK` (default `true`) — when TMDB lists no trailer,
+search YouTube for `"<title> <language> trailer"` and download the best
+hit. `false` = TMDB only.
 
 `SYNC_INTERVAL_HOURS` (default `24`) — how often the movie list is
 auto-fetched from Radarr. `0` disables the scheduler (the manual
