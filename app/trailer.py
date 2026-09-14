@@ -222,11 +222,16 @@ def process_movie(db: Session, movie: Movie):
     db.commit()
 
     try:
-        if not movie.tmdb_id:
-            raise RuntimeError("No TMDB ID available")
-
-        tmdb_pick = find_trailer(movie.tmdb_id, media_type)
+        # A TMDB id is preferred but not required: without one we skip the
+        # TMDB lookup and rely on the YouTube-search fallback (e.g. a Sonarr
+        # series that only has a TVDB id).
+        tmdb_pick = find_trailer(movie.tmdb_id, media_type) if movie.tmdb_id else None
         movie.last_search = datetime.utcnow()
+        if not movie.tmdb_id:
+            logger.info(
+                "No TMDB id for %r - relying on YouTube search fallback",
+                movie.title,
+            )
 
         # NFO <trailer> writing is disabled on purpose - we rely entirely
         # on the downloaded local <name>-trailer.mp4 (Jellyfin/Kodi/Plex
