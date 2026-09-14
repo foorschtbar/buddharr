@@ -106,6 +106,10 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 .state-line { margin-top: 3px; color: var(--muted); font-size: 12px; }
 .state-line.err { color: var(--err); }
 .state-line.ok { color: var(--ok); }
+.badge { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; letter-spacing: .03em; vertical-align: middle;
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+.badge.series { color: #b98cd6; border-color: #4a3c58; }
 </style>
 </head>
 <body>
@@ -126,7 +130,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 
 <div class="panel">
 <div class="stats">
-<div class="stat"><b>{{ movies|length }}</b><span>Movies</span></div>
+<div class="stat"><b>{{ movies|selectattr("kind", "equalto", "movie")|list|length }}</b><span>Movies</span></div>
+<div class="stat"><b>{{ movies|selectattr("kind", "equalto", "series")|list|length }}</b><span>Series</span></div>
 <div class="stat"><b>{{ movies|selectattr("trailer_file")|list|length }}</b><span>Downloaded</span></div>
 <div class="stat"><b>{{ movies|rejectattr("trailer_file")|list|length }}</b><span>New</span></div>
 <div class="stat"><b>{{ movies|selectattr("status", "equalto", "downloading")|list|length }}</b><span>Downloading</span></div>
@@ -140,6 +145,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 {% if radarr_configured %}
 <button class="action-btn" onclick="syncRadarr(this)">Fetch from Radarr</button>
 {% endif %}
+{% if sonarr_configured %}
+<button class="action-btn" onclick="syncSonarr(this)">Fetch from Sonarr</button>
+{% endif %}
 </div>
 <div id="progress" class="progress" hidden>
 <div class="progress-row">
@@ -152,13 +160,17 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 
 <div class="panel">
 <div class="toolbar" style="margin-bottom:14px">
-<input type="search" id="q" placeholder="Title or TMDB ID …" oninput="applyFilters()">
+<input type="search" id="q" placeholder="Title, TMDB or TVDB ID …" oninput="applyFilters()">
 <div class="filters">
 <label><input type="checkbox" class="fstatus" value="downloaded" checked onchange="applyFilters()"> Downloaded</label>
 <label><input type="checkbox" class="fstatus" value="not_found" checked onchange="applyFilters()"> Not found</label>
 <label><input type="checkbox" class="fstatus" value="pending" checked onchange="applyFilters()"> New</label>
 <label><input type="checkbox" class="fstatus" value="downloading" checked onchange="applyFilters()"> Downloading</label>
 <label><input type="checkbox" class="fstatus" value="error" checked onchange="applyFilters()"> Error</label>
+</div>
+<div class="filters">
+<label><input type="checkbox" class="fkind" value="movie" checked onchange="applyFilters()"> Movies</label>
+<label><input type="checkbox" class="fkind" value="series" checked onchange="applyFilters()"> TV shows</label>
 </div>
 <button id="bulkBtn" class="action-btn" onclick="downloadSelected(this)" disabled>Download selection (<span id="selCount">0</span>)</button>
 <span id="count"></span>
@@ -168,8 +180,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 <label class="datesel">Date filter
 <select id="dateField" onchange="onDateFieldChange()">
 <option value="">off</option>
-<option value="radarr">Downloaded in Radarr</option>
-<option value="release">Movie release</option>
+<option value="radarr">Imported (Radarr/Sonarr)</option>
+<option value="release">Release date</option>
 </select>
 </label>
 <select id="datePreset" onchange="onPresetChange()" disabled>
@@ -189,21 +201,22 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 <thead>
 <tr>
 <th><input type="checkbox" id="selAll" onchange="toggleAll(this)" aria-label="Select all visible"></th>
-<th>Movie</th>
+<th>Title</th>
 <th>Status</th>
 <th></th>
 </tr>
 </thead>
 <tbody>
 {% for movie in movies %}
-<tr data-id="{{ movie.id }}" data-status="{{ movie.status }}" data-title="{{ movie.title|lower }}" data-tmdb="{{ movie.tmdb_id or '' }}"
+<tr data-id="{{ movie.id }}" data-status="{{ movie.status }}" data-kind="{{ movie.kind }}" data-title="{{ movie.title|lower }}" data-tmdb="{{ movie.tmdb_id or '' }}" data-tvdb="{{ movie.tvdb_id or '' }}"
   data-radarr-date="{{ movie.radarr_file_added.strftime('%Y-%m-%d') if movie.radarr_file_added else '' }}"
   data-release-date="{{ movie.release_date.strftime('%Y-%m-%d') if movie.release_date else '' }}">
 <td><input type="checkbox" class="rowsel" value="{{ movie.id }}" onchange="updateSel()" aria-label="Select {{ movie.title }}"></td>
 <td>
-<span class="title">{{ movie.title }}</span>{% if movie.year %} <span class="year">{{ movie.year }}</span>{% endif %}
+<span class="title">{{ movie.title }}</span>{% if movie.year %} <span class="year">{{ movie.year }}</span>{% endif %}{% if movie.kind == "series" %} <span class="badge series">Series</span>{% endif %}
 <div class="meta">TMDB {{ movie.tmdb_id or "—" }}
-{%- if movie.radarr_file_added %} · Radarr {{ movie.radarr_file_added.strftime("%Y-%m-%d") }}{% endif %}
+{%- if movie.kind == "series" %} · TVDB {{ movie.tvdb_id or "—" }}{% endif %}
+{%- if movie.radarr_file_added %} · Imported {{ movie.radarr_file_added.strftime("%Y-%m-%d") }}{% endif %}
 {%- if movie.release_date %} · Release {{ movie.release_date.strftime("%Y-%m-%d") }}{% endif %}
 </div>
 </td>
@@ -286,6 +299,7 @@ function dateWindow() {
 function clearFilters() {
     document.getElementById("q").value = "";
     document.querySelectorAll(".fstatus").forEach(c => c.checked = true);
+    document.querySelectorAll(".fkind").forEach(c => c.checked = true);
     document.getElementById("dateField").value = "";
     document.getElementById("datePreset").value = "";
     document.getElementById("dateFrom").value = "";
@@ -298,13 +312,17 @@ function applyFilters() {
     const active = new Set(
         [...document.querySelectorAll(".fstatus:checked")].map(c => c.value)
     );
+    const kinds = new Set(
+        [...document.querySelectorAll(".fkind:checked")].map(c => c.value)
+    );
     const dw = dateWindow();
     const rows = document.querySelectorAll("tbody tr");
     let visible = 0;
     rows.forEach(tr => {
         const matchText = !q
             || tr.dataset.title.includes(q)
-            || String(tr.dataset.tmdb).includes(q);
+            || String(tr.dataset.tmdb).includes(q)
+            || String(tr.dataset.tvdb).includes(q);
         let matchDate = true;
         if (dw) {
             const raw = dw.field === "radarr"
@@ -317,7 +335,8 @@ function applyFilters() {
                 if (dw.to && d > dw.to) matchDate = false;
             }
         }
-        const show = matchText && active.has(tr.dataset.status) && matchDate;
+        const show = matchText && active.has(tr.dataset.status)
+            && kinds.has(tr.dataset.kind) && matchDate;
         tr.hidden = !show;
         if (show) {
             visible++;
@@ -438,7 +457,7 @@ function downloadMovie(id, btn) {
 
 async function resetMovie(id, btn) {
     if (!confirm(
-        "Delete the trailer and reset this movie to “New”?\n\n" +
+        "Delete the trailer and reset this title to “New”?\n\n" +
         "An already downloaded trailer file will be removed from disk."
     )) return;
     markBusy(btn, true);
@@ -465,12 +484,12 @@ async function resetMovie(id, btn) {
 function downloadSelected(btn) {
     const ids = [...document.querySelectorAll(".rowsel:checked")].map(cb => Number(cb.value));
     if (!ids.length) return;
-    if (!confirm(`Download ${ids.length} movie(s)?`)) return;
+    if (!confirm(`Download ${ids.length} title(s)?`)) return;
     startDownload(`${ROOT}/api/movies/download`, {ids}, btn);
 }
 
 function downloadAll(btn) {
-    if (!confirm("Download trailers for all new movies?")) return;
+    if (!confirm("Download trailers for all new titles?")) return;
     startDownload(`${ROOT}/api/download-all`, null, btn);
 }
 
@@ -480,6 +499,28 @@ async function syncRadarr(btn) {
     let res;
     try {
         res = await fetch(`${ROOT}/api/sync`, {method: "POST", headers: {"Content-Type": "application/json"}});
+    } catch (e) {
+        alert("Fetch failed: " + e);
+        markBusy(btn, false);
+        return;
+    }
+    if (toLoginIf401(res)) return;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        alert("Fetch failed: " + (data.detail || res.status));
+        markBusy(btn, false);
+        return;
+    }
+    alert(`Fetch done: ${data.added} new, ${data.updated} updated, ${data.pruned} removed.`);
+    location.reload();
+}
+
+async function syncSonarr(btn) {
+    if (!confirm("Fetch the series list from Sonarr? Series Sonarr no longer has will be removed.")) return;
+    markBusy(btn, true);
+    let res;
+    try {
+        res = await fetch(`${ROOT}/api/sync/sonarr`, {method: "POST", headers: {"Content-Type": "application/json"}});
     } catch (e) {
         alert("Fetch failed: " + e);
         markBusy(btn, false);

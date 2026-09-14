@@ -7,11 +7,16 @@ import requests
 
 logger = logging.getLogger("app.jellyfin")
 
-# The movie -> item-id lookup is cached; a "search all" run would
-# otherwise re-fetch the whole library for every movie.
+# The item -> item-id lookup is cached; a "download all" run would
+# otherwise re-fetch the whole library for every title. Kept per kind
+# (movie / series) because TMDB movie and TV ids are separate namespaces.
 _CACHE_TTL = 300
 _lock = threading.Lock()
-_cache = {"at": 0.0, "by_tmdb": {}, "by_path": {}}
+_cache = {
+    "at": 0.0,
+    "movie": {"by_tmdb": {}, "by_path": {}},
+    "series": {"by_tmdb": {}, "by_path": {}},
+}
 
 
 def _base_url() -> str:
@@ -35,7 +40,7 @@ def _load_index():
         f"{_base_url()}/Items",
         params={
             "recursive": "true",
-            "includeItemTypes": "Movie",
+            "includeItemTypes": "Movie,Series",
             "fields": "ProviderIds,Path",
             "enableImages": "false",
         },
@@ -44,52 +49,65 @@ def _load_index():
     )
     resp.raise_for_status()
 
-    by_tmdb, by_path = {}, {}
+    index = {
+        "movie": {"by_tmdb": {}, "by_path": {}},
+        "series": {"by_tmdb": {}, "by_path": {}},
+    }
     for item in resp.json().get("Items", []):
         item_id = item.get("Id")
         if not item_id:
             continue
+        kind = "series" if item.get("Type") == "Series" else "movie"
         tmdb = (item.get("ProviderIds") or {}).get("Tmdb")
         if tmdb:
-            by_tmdb[str(tmdb)] = item_id
+            index[kind]["by_tmdb"][str(tmdb)] = item_id
         if item.get("Path"):
-            by_path[item["Path"]] = item_id
-    return by_tmdb, by_path
+            index[kind]["by_path"][item["Path"]] = item_id
+    return index
 
 
 def _index(force: bool = False):
     with _lock:
         now = time.monotonic()
-        stale = force or not _cache["by_tmdb"] or now - _cache["at"] > _CACHE_TTL
+        stale = (
+            force
+            or not _cache["movie"]["by_tmdb"]
+            or not _cache["series"]["by_tmdb"]
+            or now - _cache["at"] > _CACHE_TTL
+        )
         if stale:
-            _cache["by_tmdb"], _cache["by_path"] = _load_index()
+            fresh = _load_index()
+            _cache["movie"] = fresh["movie"]
+            _cache["series"] = fresh["series"]
             _cache["at"] = now
-        return _cache["by_tmdb"], _cache["by_path"]
+        return _cache
 
 
-def _find_item_id(tmdb_id, movie_path):
+def _find_item_id(tmdb_id, path, kind):
     for force in (False, True):  # retry once with a fresh index (new import)
-        by_tmdb, by_path = _index(force=force)
-        if tmdb_id and str(tmdb_id) in by_tmdb:
-            return by_tmdb[str(tmdb_id)]
-        if movie_path and movie_path in by_path:
-            return by_path[movie_path]
+        cache = _index(force=force)
+        maps = cache[kind]
+        if tmdb_id and str(tmdb_id) in maps["by_tmdb"]:
+            return maps["by_tmdb"][str(tmdb_id)]
+        if path and path in maps["by_path"]:
+            return maps["by_path"][path]
     return None
 
 
-def refresh_movie(tmdb_id=None, movie_path=None) -> bool:
-    """Tell Jellyfin to re-read the movie's local metadata so it picks up
-    the freshly written ``<trailer>`` in the NFO. Best-effort: logs and
-    returns False on any problem, never raises.
+def refresh_item(tmdb_id=None, path=None, kind="movie") -> bool:
+    """Tell Jellyfin to re-read the title's local metadata so it picks up
+    the freshly downloaded local trailer. Best-effort: logs and returns
+    False on any problem, never raises.
     """
     if not jellyfin_configured():
         return False
 
     try:
-        item_id = _find_item_id(tmdb_id, movie_path)
+        item_id = _find_item_id(tmdb_id, path, kind)
         if not item_id:
             logger.warning(
-                "Jellyfin: no matching movie (tmdb=%s, path=%s)", tmdb_id, movie_path
+                "Jellyfin: no matching %s (tmdb=%s, path=%s)",
+                kind, tmdb_id, path,
             )
             return False
 

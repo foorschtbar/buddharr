@@ -65,13 +65,13 @@ def youtube_search_query(movie: Movie) -> str:
     return " ".join(p for p in parts if p)
 
 
-def get_tmdb_videos(tmdb_id: int, language: str):
+def get_tmdb_videos(tmdb_id: int, language: str, media_type: str = "movie"):
     token = os.environ.get("TMDB_TOKEN")
     if not token:
         raise RuntimeError("TMDB_TOKEN is not configured")
 
     response = requests.get(
-        f"{TMDB_URL}/movie/{tmdb_id}/videos",
+        f"{TMDB_URL}/{media_type}/{tmdb_id}/videos",
         params={"language": language},
         headers={
             "Authorization": f"Bearer {token}",
@@ -83,12 +83,12 @@ def get_tmdb_videos(tmdb_id: int, language: str):
     return response.json().get("results", [])
 
 
-def find_trailer(tmdb_id: int):
+def find_trailer(tmdb_id: int, media_type: str = "movie"):
     candidates = []
     requested, fallback = language_candidates()
 
     for language in dict.fromkeys((requested, fallback)):
-        for video in get_tmdb_videos(tmdb_id, language):
+        for video in get_tmdb_videos(tmdb_id, language, media_type):
             if video.get("site") != "YouTube":
                 continue
             if video.get("type") != "Trailer":
@@ -204,13 +204,18 @@ def _mark_downloaded(db: Session, movie: Movie, path):
         ", official" if movie.official else "", movie.trailer_source,
     )
     db.commit()
-    jellyfin.refresh_movie(tmdb_id=movie.tmdb_id, movie_path=movie.movie_path)
+    jellyfin.refresh_item(
+        tmdb_id=movie.tmdb_id, path=movie.movie_path, kind=movie.kind
+    )
 
 
 def process_movie(db: Session, movie: Movie):
-    """Find the movie's trailer on TMDB and download it. Returns True once
+    """Find the title's trailer on TMDB and download it. Returns True once
     a local trailer file exists. Status ends as ``downloaded`` /
-    ``not_found`` / ``error``."""
+    ``not_found`` / ``error``. Works for movies (Radarr) and series
+    (Sonarr); series get the trailer in their root folder."""
+    is_series = movie.kind == "series"
+    media_type = "tv" if is_series else "movie"
     movie.status = "downloading"
     movie.error = None
     db.commit()
@@ -219,7 +224,7 @@ def process_movie(db: Session, movie: Movie):
         if not movie.tmdb_id:
             raise RuntimeError("No TMDB ID available")
 
-        tmdb_pick = find_trailer(movie.tmdb_id)
+        tmdb_pick = find_trailer(movie.tmdb_id, media_type)
         movie.last_search = datetime.utcnow()
 
         # NFO <trailer> writing is disabled on purpose - we rely entirely
@@ -273,7 +278,9 @@ def process_movie(db: Session, movie: Movie):
         for candidate in candidates:
             _apply_candidate(movie, candidate)
             attempted += 1
-            path, err = download.download_trailer(candidate["key"], movie.movie_path)
+            path, err = download.download_trailer(
+                candidate["key"], movie.movie_path, is_series=is_series
+            )
             if path:
                 _mark_downloaded(db, movie, path)
                 return True
@@ -304,7 +311,9 @@ def process_movie(db: Session, movie: Movie):
                     },
                 )
                 attempted += 1
-                path, err = download.download_trailer(video_id, movie.movie_path)
+                path, err = download.download_trailer(
+                    video_id, movie.movie_path, is_series=is_series
+                )
                 if path:
                     _mark_downloaded(db, movie, path)
                     return True

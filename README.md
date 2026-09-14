@@ -2,21 +2,24 @@
 
 ![TrailerBuddharr](.github/trailerbuddharr.png)
 
-TrailerBuddharr is a Radarr companion that finds a language-specific YouTube
-trailer for each movie via TMDB, downloads it next to the film as
-`<movie>-trailer.mp4`, and refreshes Jellyfin so it plays. It is driven
-by Radarr webhooks or an on-demand library sync, tracks state in SQLite,
-and comes with a small web UI.
+TrailerBuddharr is a Radarr **and Sonarr** companion that finds a
+language-specific YouTube trailer for each movie or series via TMDB,
+downloads it next to the film (`<movie>-trailer.mkv`) or into the series
+root folder (`<Series Title>-trailer.mkv`), and refreshes Jellyfin so it
+plays. It is driven by Radarr/Sonarr webhooks or an on-demand library
+sync, tracks state in SQLite, and comes with a small web UI.
 
 ![TrailerBuddharr web UI](.github/screenshot.png)
 
 ## Features
 
 - Radarr webhook (import, movie delete, file delete)
+- Sonarr webhook (episode import, series delete) — one series-level trailer
 - Automatic trailer download on import
-- Downloads the trailer as a local `<movie>-trailer.mp4` (yt-dlp + ffmpeg)
-- Radarr API sync: import existing movies, prune removed ones (manual
-  button + automatic every `SYNC_INTERVAL_HOURS`, default 24 h)
+- Downloads the trailer as a local `<movie>-trailer.mp4` (yt-dlp + ffmpeg);
+  series get `<Series Title>-trailer.mkv` in the series root folder
+- Radarr/Sonarr API sync: import existing movies/series, prune removed ones
+  (manual button + automatic every `SYNC_INTERVAL_HOURS`, default 24 h)
 - Optional Jellyfin metadata refresh so the local trailer is picked up
 - Language-aware TMDB lookup (configurable, e.g. `de-DE` then `de`)
 - Prefer official trailers
@@ -115,6 +118,52 @@ It also runs automatically every `SYNC_INTERVAL_HOURS` hours (default `24`,
 set `0` to disable) once the Radarr API is configured — a safety net for
 when the webhook is missing or was added late. The scheduled run fetches
 the list only; it does not download trailers.
+
+## Sonarr
+
+Sonarr (TV series) works the same way as Radarr, sharing the same webhook
+URL, API key and TMDB language settings. TrailerBuddharr downloads **one
+series-level trailer** and writes it into the series root folder as
+`<Series Title>-trailer.mkv`, which Jellyfin/Kodi/Plex play for the show.
+
+In Sonarr:
+
+Settings -> Connect -> + -> Webhook
+
+- **URL:** `http://trailerbuddharr:8080/webhook/YOUR_TRAILERBUDDHARR_API_KEY`
+  (the same URL as Radarr — the payload tells the two apart)
+- **Method:** `POST`
+- **Triggers:** enable **On Import** (a.k.a. "On File Import") and
+  **On Series Delete**
+
+Handled events (Sonarr sends `eventType` at the top level of the JSON):
+
+| `eventType`     | Effect |
+|-----------------|--------|
+| `Download`      | Episode imported — adds/updates the series (`id`, `tmdbId`, `title`, `year`, `path`) and downloads its trailer once. Sonarr fires this per episode; once the trailer exists further imports are a no-op. |
+| `SeriesDelete`  | Series removed from Sonarr — deletes it from TrailerBuddharr. |
+| `Test`          | Replies `200 {"ok": true}`. |
+| everything else (`EpisodeFileDelete`, `Grab`, `Rename`, `Health`, …) | `200 {"ignored": true}`. A single episode file delete leaves the series-level trailer alone. |
+
+To backfill series already in Sonarr, configure the Sonarr API:
+
+```env
+SONARR_URL=http://sonarr:8989        # include Sonarr's URL base if set
+SONARR_API_KEY=your_sonarr_api_key   # Sonarr -> Settings -> General -> API Key
+```
+
+Then use the **Fetch from Sonarr** button in the WebUI, or call
+`POST /api/sync/sonarr`. It adds every series that has episode files
+(status *New*), refreshes known series, and prunes series Sonarr no
+longer has — never touching movies. Like Radarr it also runs
+automatically every `SYNC_INTERVAL_HOURS` hours.
+
+Response: `{"added": N, "updated": N, "pruned": N, "sonarr_total": N}`.
+
+> The series trailer is matched on TMDB's **TV** id (`series.tmdbId` from
+> Sonarr) against TMDB's `/tv/{id}/videos`, so Sonarr must have a TMDB id
+> for the show. The series folder must be visible **and writable** inside
+> this container (same `/media` mount as for movies).
 
 ## Trailer download
 

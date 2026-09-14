@@ -37,26 +37,39 @@ def _clean_error(exc: Exception) -> str:
     return first[:200]
 
 
-def existing_trailer(movie_path: str):
-    """Return the local ``<name>-trailer.<ext>`` file next to the movie, if any."""
-    movie = Path(movie_path)
+def _trailer_target(path: str, is_series: bool):
+    """Return ``(folder, stem)`` for the ``<stem>-trailer.<ext>`` file.
+
+    Movies get the trailer next to the movie file; series get it in the
+    series root folder, named after that folder.
+    """
+    p = Path(path)
+    if is_series:
+        return p, p.name
+    return p.parent, p.stem
+
+
+def existing_trailer(path: str, is_series: bool = False):
+    """Return the local ``<stem>-trailer.<ext>`` file (next to the movie
+    file, or in the series folder), if any."""
+    folder, stem = _trailer_target(path, is_series)
     for ext in _VIDEO_EXTS:
-        candidate = movie.with_name(f"{movie.stem}{_TRAILER_SUFFIX}{ext}")
+        candidate = folder / f"{stem}{_TRAILER_SUFFIX}{ext}"
         if candidate.exists():
             return candidate
     return None
 
 
-def delete_trailer(movie_path=None, trailer_file=None) -> bool:
+def delete_trailer(movie_path=None, trailer_file=None, is_series: bool = False) -> bool:
     """Delete the local trailer file (the recorded ``trailer_file`` and/or
-    the ``<name>-trailer.<ext>`` next to the movie). Returns True if a file
-    was actually removed. Never raises.
+    the ``<stem>-trailer.<ext>``). Returns True if a file was actually
+    removed. Never raises.
     """
     candidates = []
     if trailer_file:
         candidates.append(Path(trailer_file))
     if movie_path:
-        existing = existing_trailer(movie_path)
+        existing = existing_trailer(movie_path, is_series)
         if existing:
             candidates.append(existing)
 
@@ -141,18 +154,18 @@ def search_trailers(query: str, limit: int = 5, exclude=None):
         return []
 
 
-def download_trailer(youtube_id: str, movie_path: str):
-    """Download the trailer as ``<movie stem>-trailer.mkv`` next to the movie
-    so Jellyfin/Kodi/Plex play it as the local trailer.
+def download_trailer(youtube_id: str, media_path: str, is_series: bool = False):
+    """Download the trailer as ``<stem>-trailer.mkv`` (next to the movie
+    file, or in the series root folder) so Jellyfin/Kodi/Plex play it as
+    the local trailer.
 
     Returns ``(path, None)`` on success or ``(None, reason)`` on failure.
     Never raises.
     """
     try:
-        movie = Path(movie_path)
-        folder = movie.parent
+        folder, stem = _trailer_target(media_path, is_series)
 
-        existing = existing_trailer(movie_path)
+        existing = existing_trailer(media_path, is_series)
         if existing:
             return existing, None
 
@@ -162,7 +175,7 @@ def download_trailer(youtube_id: str, movie_path: str):
             return None, f"Folder not writable: {folder}"
 
         max_h = _max_height()
-        outtmpl = str(folder / f"{movie.stem}{_TRAILER_SUFFIX}.%(ext)s")
+        outtmpl = str(folder / f"{stem}{_TRAILER_SUFFIX}.%(ext)s")
         opts = {
             # best quality up to max height; H.264/AAC preferred when it is
             # available at that height, otherwise VP9/AV1 (YouTube only
@@ -188,7 +201,7 @@ def download_trailer(youtube_id: str, movie_path: str):
             guessed = Path(ydl.prepare_filename(info))
 
         # the muxed file's real extension may differ from prepare_filename()
-        path = existing_trailer(movie_path) or guessed
+        path = existing_trailer(media_path, is_series) or guessed
         if not path.exists():
             return None, "Download produced no file"
 

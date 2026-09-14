@@ -26,7 +26,7 @@ from fastapi.templating import Jinja2Templates
 
 from datetime import datetime
 
-from . import download, radarr
+from . import download, radarr, sonarr
 from .database import Base, SessionLocal, engine
 from .models import Meta, Movie
 from .trailer import configured_language, language_candidates, process_movie
@@ -49,6 +49,48 @@ def _ensure_schema():
             row[1]
             for row in conn.exec_driver_sql("PRAGMA table_info(movies)")
         }
+
+        # radarr_movie_id -> arr_id: the column now holds either a Radarr
+        # movie id or a Sonarr series id, told apart by the new "kind".
+        if "radarr_movie_id" in existing and "arr_id" not in existing:
+            conn.exec_driver_sql(
+                "ALTER TABLE movies RENAME COLUMN radarr_movie_id TO arr_id"
+            )
+            logger.info("Renamed movies.radarr_movie_id -> arr_id")
+            existing.discard("radarr_movie_id")
+            existing.add("arr_id")
+
+        if "kind" not in existing:
+            conn.exec_driver_sql(
+                "ALTER TABLE movies ADD COLUMN kind TEXT"
+            )
+            conn.exec_driver_sql(
+                "UPDATE movies SET kind='movie' WHERE kind IS NULL"
+            )
+            logger.info("Added movies.kind column (defaulted to 'movie')")
+            existing.add("kind")
+
+        # The old global-unique index on the arr id must go: a Radarr movie
+        # and a Sonarr series may share the same numeric id. Uniqueness is
+        # now scoped to (kind, arr_id).
+        indexes = {
+            row[1]
+            for row in conn.exec_driver_sql("PRAGMA index_list(movies)")
+        }
+        if "ix_movies_radarr_movie_id" in indexes:
+            conn.exec_driver_sql("DROP INDEX ix_movies_radarr_movie_id")
+            logger.info("Dropped legacy unique index ix_movies_radarr_movie_id")
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_movies_arr_id ON movies(arr_id)"
+        )
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_movies_kind ON movies(kind)"
+        )
+        conn.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_movies_kind_arr_id "
+            "ON movies(kind, arr_id)"
+        )
+
         for column in ("trailer_file", "download_error", "trailer_source"):
             if column not in existing:
                 conn.exec_driver_sql(
@@ -62,6 +104,13 @@ def _ensure_schema():
                     f"ALTER TABLE movies ADD COLUMN {column} DATETIME"
                 )
                 logger.info("Added movies.%s column", column)
+
+        if "tvdb_id" not in existing:
+            conn.exec_driver_sql("ALTER TABLE movies ADD COLUMN tvdb_id INTEGER")
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_movies_tvdb_id ON movies(tvdb_id)"
+            )
+            logger.info("Added movies.tvdb_id column")
 
         # search -> download vocabulary: old statuses become downloaded /
         # error, and any job left mid-run goes back to pending.
@@ -339,6 +388,7 @@ def index(request: Request):
             "last_sync": last_sync,
             "auth_configured": LOGIN_ENABLED,
             "radarr_configured": radarr.radarr_configured(),
+            "sonarr_configured": sonarr.sonarr_configured(),
             "root_path": ROOT_PATH,
             "trailer_language": configured_language(),
             "trailer_language_codes": lang_codes,
@@ -361,11 +411,19 @@ def stats(request: Request):
         select(func.count(Movie.id)).where(Movie.trailer_file.is_not(None))
     ) or 0
     downloading = _status_count(db, "downloading")
+    movies = db.scalar(
+        select(func.count(Movie.id)).where(Movie.kind == "movie")
+    ) or 0
+    series = db.scalar(
+        select(func.count(Movie.id)).where(Movie.kind == "series")
+    ) or 0
 
     result = {
         "service": "TrailerBuddharr",
         "language": os.environ.get("TRAILER_LANGUAGE", "en-US"),
         "total_movies": total,
+        "movies": movies,
+        "series": series,
         "downloaded": downloaded,
         "downloading": downloading,
         "no_trailer": max(total - downloaded, 0),
@@ -430,7 +488,9 @@ def reset_movie(movie_id: int):
         db.close()
         raise HTTPException(status_code=404, detail="Movie not found")
 
-    file_removed = download.delete_trailer(movie.movie_path, movie.trailer_file)
+    file_removed = download.delete_trailer(
+        movie.movie_path, movie.trailer_file, is_series=movie.kind == "series"
+    )
 
     movie.status = "pending"
     movie.youtube_id = None
@@ -507,8 +567,11 @@ def sync_radarr():
 
 def _apply_sync(db, remote_movies, remote_ids) -> dict:
     pruned = 0
-    for movie in db.scalars(select(Movie)).all():
-        if movie.radarr_movie_id not in remote_ids:
+    known = db.scalars(
+        select(Movie).where(Movie.kind == "movie")
+    ).all()
+    for movie in known:
+        if movie.arr_id not in remote_ids:
             db.delete(movie)
             pruned += 1
     if pruned:
@@ -530,13 +593,16 @@ def _apply_sync(db, remote_movies, remote_ids) -> dict:
             or m.get("inCinemas")
         )
         movie = db.scalar(
-            select(Movie).where(Movie.radarr_movie_id == m["id"])
+            select(Movie).where(
+                Movie.kind == "movie", Movie.arr_id == m["id"]
+            )
         )
 
         if not movie:
             db.add(
                 Movie(
-                    radarr_movie_id=m["id"],
+                    kind="movie",
+                    arr_id=m["id"],
                     tmdb_id=m.get("tmdbId"),
                     title=m.get("title") or "Unknown",
                     year=m.get("year"),
@@ -588,10 +654,133 @@ def _apply_sync(db, remote_movies, remote_ids) -> dict:
     }
 
 
+def _run_sync_sonarr() -> dict:
+    """Import every series Sonarr has episode files for and drop series
+    Sonarr no longer has. Does not download trailers - use "download all"
+    after. Raises on Sonarr transport errors."""
+    with _sync_lock:
+        remote_series = sonarr.list_series()
+        remote_ids = {s["id"] for s in remote_series if s.get("id")}
+
+        db = SessionLocal()
+        try:
+            return _apply_sync_series(db, remote_series, remote_ids)
+        finally:
+            db.close()
+
+
+@app.post("/api/sync/sonarr")
+def sync_sonarr():
+    if not sonarr.sonarr_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Sonarr is not configured (SONARR_URL / SONARR_API_KEY)",
+        )
+    try:
+        return _run_sync_sonarr()
+    except requests.RequestException as exc:
+        logger.error("Sonarr sync failed: %s", exc)
+        raise HTTPException(status_code=502, detail=f"Sonarr request failed: {exc}")
+
+
+def _series_has_files(s: dict) -> bool:
+    stats = s.get("statistics") or {}
+    return bool(stats.get("episodeFileCount"))
+
+
+def _apply_sync_series(db, remote_series, remote_ids) -> dict:
+    pruned = 0
+    known = db.scalars(
+        select(Movie).where(Movie.kind == "series")
+    ).all()
+    for series in known:
+        if series.arr_id not in remote_ids:
+            db.delete(series)
+            pruned += 1
+    if pruned:
+        db.commit()
+
+    added = 0
+    updated = 0
+    for s in remote_series:
+        if not _series_has_files(s) or not s.get("id"):
+            continue
+
+        path = s.get("path")
+        file_added = sonarr.parse_sonarr_date(s.get("added"))
+        release = sonarr.parse_sonarr_date(
+            s.get("firstAired") or s.get("added")
+        )
+        series = db.scalar(
+            select(Movie).where(
+                Movie.kind == "series", Movie.arr_id == s["id"]
+            )
+        )
+
+        if not series:
+            db.add(
+                Movie(
+                    kind="series",
+                    arr_id=s["id"],
+                    tmdb_id=s.get("tmdbId"),
+                    tvdb_id=s.get("tvdbId"),
+                    title=s.get("title") or "Unknown",
+                    year=s.get("year"),
+                    status="pending",
+                    movie_path=path,
+                    radarr_file_added=file_added,
+                    release_date=release,
+                )
+            )
+            added += 1
+            continue
+
+        changed = False
+        if s.get("title") and series.title != s["title"]:
+            series.title = s["title"]
+            changed = True
+        if s.get("year") and series.year != s["year"]:
+            series.year = s["year"]
+            changed = True
+        if s.get("tmdbId") and not series.tmdb_id:
+            series.tmdb_id = s["tmdbId"]
+            changed = True
+        if s.get("tvdbId") and series.tvdb_id != s["tvdbId"]:
+            series.tvdb_id = s["tvdbId"]
+            changed = True
+        if path and series.movie_path != path:
+            series.movie_path = path
+            changed = True
+        if file_added and series.radarr_file_added != file_added:
+            series.radarr_file_added = file_added
+            changed = True
+        if release and series.release_date != release:
+            series.release_date = release
+            changed = True
+        if changed:
+            updated += 1
+
+    _set_meta(db, "last_sync", datetime.utcnow().isoformat(timespec="seconds"))
+    db.commit()
+
+    logger.info(
+        "Sonarr sync: added=%d updated=%d pruned=%d (sonarr_total=%d)",
+        added, updated, pruned, len(remote_series),
+    )
+    return {
+        "added": added,
+        "updated": updated,
+        "pruned": pruned,
+        "sonarr_total": len(remote_series),
+    }
+
+
 @app.post("/webhook/{apikey}")
-async def radarr_webhook(apikey: str, request: Request):
-    # Radarr's Webhook Connect sends no custom headers reliably, so the
-    # API key is carried in the URL path: POST /webhook/<API_KEY>
+async def arr_webhook(apikey: str, request: Request):
+    # Radarr/Sonarr's Webhook Connect sends no custom headers reliably, so
+    # the API key is carried in the URL path: POST /webhook/<API_KEY>.
+    # Both use the same endpoint; the payload's "series" vs "movie" tells
+    # them apart.
     if API_KEY:
         if not secrets.compare_digest(apikey, API_KEY):
             raise HTTPException(
@@ -601,6 +790,18 @@ async def radarr_webhook(apikey: str, request: Request):
 
     payload = await request.json()
 
+    if "series" in payload:
+        return _handle_sonarr_event(payload)
+    if "movie" in payload:
+        return _handle_radarr_event(payload)
+
+    # Test payloads carry movie/series; anything else (Health, ...) is noise.
+    if payload.get("eventType") == "Test":
+        return {"ok": True}
+    return {"ignored": True, "eventType": payload.get("eventType")}
+
+
+def _handle_radarr_event(payload: dict):
     # Radarr sends "eventType" at the top level of the payload (camelCase).
     event_type = payload.get("eventType")
     logger.info(
@@ -618,7 +819,9 @@ async def radarr_webhook(apikey: str, request: Request):
 
         db = SessionLocal()
         movie = db.scalar(
-            select(Movie).where(Movie.radarr_movie_id == radarr_movie_id)
+            select(Movie).where(
+                Movie.kind == "movie", Movie.arr_id == radarr_movie_id
+            )
         )
         if not movie:
             db.close()
@@ -667,12 +870,15 @@ async def radarr_webhook(apikey: str, request: Request):
     db = SessionLocal()
 
     movie = db.scalar(
-        select(Movie).where(Movie.radarr_movie_id == radarr_movie_id)
+        select(Movie).where(
+            Movie.kind == "movie", Movie.arr_id == radarr_movie_id
+        )
     )
 
     if not movie:
         movie = Movie(
-            radarr_movie_id=radarr_movie_id,
+            kind="movie",
+            arr_id=radarr_movie_id,
             tmdb_id=tmdb_id,
             title=movie_data.get("title", "Unknown"),
             year=movie_data.get("year"),
@@ -714,6 +920,109 @@ async def radarr_webhook(apikey: str, request: Request):
     return {"success": result, "error": error}
 
 
+def _handle_sonarr_event(payload: dict):
+    # Sonarr also sends "eventType" at the top level.
+    event_type = payload.get("eventType")
+    series_data = payload.get("series") or {}
+    sonarr_series_id = series_data.get("id")
+    logger.info(
+        "Sonarr webhook: eventType=%s series.id=%s",
+        event_type, sonarr_series_id,
+    )
+
+    if event_type == "Test":
+        return {"ok": True}
+
+    if event_type == "SeriesDelete":
+        if not sonarr_series_id:
+            raise HTTPException(status_code=400, detail="Missing series.id")
+        db = SessionLocal()
+        series = db.scalar(
+            select(Movie).where(
+                Movie.kind == "series", Movie.arr_id == sonarr_series_id
+            )
+        )
+        if not series:
+            db.close()
+            return {"ok": True, "matched": False}
+        db.delete(series)
+        db.commit()
+        db.close()
+        return {"deleted": True}
+
+    # A single episode file delete does not affect the series-level trailer,
+    # so only "Download" (episode imported) is acted on.
+    if event_type != "Download":
+        return {"ignored": True, "eventType": event_type}
+
+    if not sonarr_series_id:
+        raise HTTPException(status_code=400, detail="Missing series.id")
+
+    tmdb_id = series_data.get("tmdbId")
+    tvdb_id = series_data.get("tvdbId")
+    series_path = series_data.get("path")
+
+    db = SessionLocal()
+
+    series = db.scalar(
+        select(Movie).where(
+            Movie.kind == "series", Movie.arr_id == sonarr_series_id
+        )
+    )
+
+    if not series:
+        series = Movie(
+            kind="series",
+            arr_id=sonarr_series_id,
+            tmdb_id=tmdb_id,
+            tvdb_id=tvdb_id,
+            title=series_data.get("title", "Unknown"),
+            year=series_data.get("year"),
+            movie_path=series_path,
+        )
+        db.add(series)
+        db.commit()
+        db.refresh(series)
+    else:
+        changed = False
+        if tmdb_id and not series.tmdb_id:
+            series.tmdb_id = tmdb_id
+            changed = True
+        if tvdb_id and series.tvdb_id != tvdb_id:
+            series.tvdb_id = tvdb_id
+            changed = True
+        if series_path and series.movie_path != series_path:
+            series.movie_path = series_path
+            changed = True
+        if series_data.get("title") and series.title != series_data["title"]:
+            series.title = series_data["title"]
+            changed = True
+        if changed:
+            db.commit()
+
+    file_added = sonarr.parse_sonarr_date(series_data.get("added"))
+    if file_added and series.radarr_file_added != file_added:
+        series.radarr_file_added = file_added
+        db.commit()
+
+    # Sonarr fires "Download" per imported episode; once the series trailer
+    # exists there is nothing to do (avoids hammering TMDB on a season pack).
+    if series.trailer_file and download.existing_trailer(
+        series.movie_path, is_series=True
+    ):
+        series.status = "downloaded"
+        db.commit()
+        db.close()
+        return {"success": True, "already": True}
+
+    result = process_movie(db, series)
+    error = series.error or series.download_error
+
+    db.close()
+
+    return {"success": result, "error": error}
+
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -738,33 +1047,43 @@ def logo():
     return RedirectResponse(f"{ROOT_PATH}/icon.png", status_code=308)
 
 
-# --- periodic Radarr sync ------------------------------------------------
-# A safety net on top of the webhook: pulls the movie list every
-# SYNC_INTERVAL_HOURS so new imports / removals show up even if the webhook
+# --- periodic *arr sync --------------------------------------------------
+# A safety net on top of the webhooks: pulls the movie/series lists every
+# SYNC_INTERVAL_HOURS so new imports / removals show up even if a webhook
 # was never configured. Does not download trailers (like the manual sync).
 
 def _sync_scheduler():
     interval = SYNC_INTERVAL_HOURS * 3600
     if interval <= 0:
-        logger.info("Periodic Radarr sync disabled (SYNC_INTERVAL_HOURS=0)")
+        logger.info("Periodic *arr sync disabled (SYNC_INTERVAL_HOURS=0)")
         return
-    if not radarr.radarr_configured():
-        logger.info("Periodic Radarr sync disabled (Radarr not configured)")
+    if not (radarr.radarr_configured() or sonarr.sonarr_configured()):
+        logger.info("Periodic *arr sync disabled (Radarr/Sonarr not configured)")
         return
-    logger.info("Periodic Radarr sync every %g h", SYNC_INTERVAL_HOURS)
+    logger.info("Periodic *arr sync every %g h", SYNC_INTERVAL_HOURS)
     time.sleep(60)  # let startup settle before the first run
     while True:
-        try:
-            result = _run_sync()
-            logger.info(
-                "Scheduled Radarr sync: added=%(added)d updated=%(updated)d "
-                "pruned=%(pruned)d", result,
-            )
-        except Exception as exc:  # noqa: BLE001 - keep the scheduler alive
-            logger.warning("Scheduled Radarr sync failed: %s", exc)
+        if radarr.radarr_configured():
+            try:
+                result = _run_sync()
+                logger.info(
+                    "Scheduled Radarr sync: added=%(added)d updated=%(updated)d "
+                    "pruned=%(pruned)d", result,
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the scheduler alive
+                logger.warning("Scheduled Radarr sync failed: %s", exc)
+        if sonarr.sonarr_configured():
+            try:
+                result = _run_sync_sonarr()
+                logger.info(
+                    "Scheduled Sonarr sync: added=%(added)d updated=%(updated)d "
+                    "pruned=%(pruned)d", result,
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the scheduler alive
+                logger.warning("Scheduled Sonarr sync failed: %s", exc)
         time.sleep(interval)
 
 
 threading.Thread(
-    target=_sync_scheduler, name="radarr-sync-scheduler", daemon=True
+    target=_sync_scheduler, name="arr-sync-scheduler", daemon=True
 ).start()
