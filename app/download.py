@@ -60,6 +60,16 @@ def existing_trailer(path: str, is_series: bool = False):
     return None
 
 
+def file_size(path) -> int | None:
+    """Size of a file in bytes, or None if it cannot be read."""
+    if not path:
+        return None
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return None
+
+
 def delete_trailer(movie_path=None, trailer_file=None, is_series: bool = False) -> bool:
     """Delete the local trailer file (the recorded ``trailer_file`` and/or
     the ``<stem>-trailer.<ext>``). Returns True if a file was actually

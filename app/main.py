@@ -112,6 +112,12 @@ def _ensure_schema():
             )
             logger.info("Added movies.tvdb_id column")
 
+        if "trailer_size" not in existing:
+            conn.exec_driver_sql(
+                "ALTER TABLE movies ADD COLUMN trailer_size INTEGER"
+            )
+            logger.info("Added movies.trailer_size column")
+
         # search -> download vocabulary: old statuses become downloaded /
         # error, and any job left mid-run goes back to pending.
         conn.exec_driver_sql(
@@ -377,6 +383,18 @@ def index(request: Request):
     db = SessionLocal()
     movies = db.scalars(select(Movie).order_by(Movie.title)).all()
     last_sync = _get_meta(db, "last_sync")
+
+    # Backfill trailer sizes for rows downloaded before the column existed.
+    dirty = False
+    for m in movies:
+        if m.trailer_file and m.trailer_size is None:
+            size = download.file_size(m.trailer_file)
+            if size is not None:
+                m.trailer_size = size
+                dirty = True
+    if dirty:
+        db.commit()
+
     db.close()
     primary, fallback = language_candidates()
     lang_codes = primary if primary == fallback else f"{primary} / {fallback}"
@@ -500,6 +518,7 @@ def reset_movie(movie_id: int):
     movie.official = None
     movie.trailer_source = None
     movie.trailer_file = None
+    movie.trailer_size = None
     movie.download_error = None
     movie.error = None
     movie.last_search = None
@@ -846,6 +865,7 @@ def _handle_radarr_event(payload: dict):
         movie.movie_path = None
         movie.nfo_path = None
         movie.trailer_file = None
+        movie.trailer_size = None
         movie.download_error = None
         movie.error = None
         movie.radarr_file_added = None

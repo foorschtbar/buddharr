@@ -32,6 +32,9 @@ a:hover { text-decoration: underline; }
 .footer a { color: var(--muted); }
 .footer a:hover { color: var(--text); }
 
+.pager { display: flex; align-items: center; gap: 10px; margin-top: 14px;
+  color: var(--muted); font-size: 13px; }
+
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px;
   margin-bottom: 20px; }
 .brand { display: flex; align-items: center; gap: 14px; }
@@ -147,12 +150,14 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 </div>
 <div class="toolbar" style="margin-top:16px">
 <button class="action-btn primary" onclick="downloadAll(this)">Download all new</button>
+<div class="toolbar" style="margin-left:auto">
 {% if radarr_configured %}
 <button class="action-btn" onclick="syncRadarr(this)">Fetch from Radarr</button>
 {% endif %}
 {% if sonarr_configured %}
 <button class="action-btn" onclick="syncSonarr(this)">Fetch from Sonarr</button>
 {% endif %}
+</div>
 </div>
 <div id="progress" class="progress" hidden>
 <div class="progress-row">
@@ -205,7 +210,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 <table>
 <thead>
 <tr>
-<th><input type="checkbox" id="selAll" onchange="toggleAll(this)" aria-label="Select all visible"></th>
+<th><input type="checkbox" id="selAll" onchange="toggleAll(this)" aria-label="Select all filtered (across pages)" title="Select all filtered rows, including other pages"></th>
 <th>Title</th>
 <th>Status</th>
 <th></th>
@@ -238,6 +243,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 <a href="{{ movie.youtube_url }}" target="_blank">Watch trailer</a>
 · {{ movie.language or "en" }}{% if movie.official %} · official{% endif %}
 {%- if movie.trailer_source == "youtube-search" %} · YouTube search{% endif %}
+{%- if movie.trailer_size %} · {{ movie.trailer_size | filesizeformat }}{% endif %}
 {%- if movie.last_search %} · {{ movie.last_search.strftime("%Y-%m-%d %H:%M") }}{% endif %}
 </div>
 {% endif %}
@@ -255,6 +261,20 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 {% endfor %}
 </tbody>
 </table>
+
+<div class="pager" id="pager">
+<button id="pagePrev" class="action-btn" onclick="pageStep(-1)">‹ Prev</button>
+<span id="pageInfo"></span>
+<button id="pageNext" class="action-btn" onclick="pageStep(1)">Next ›</button>
+<label class="datesel" style="margin-left:auto">Per page
+<select id="pageSize" onchange="onPageSizeChange()">
+<option value="25">25</option>
+<option value="50" selected>50</option>
+<option value="100">100</option>
+<option value="200">200</option>
+</select>
+</label>
+</div>
 </div>
 
 <footer class="footer">
@@ -267,6 +287,11 @@ TrailerBuddharr ·
 <script>
 const ROOT = "{{ root_path }}";
 let pollTimer = null;
+
+// client-side pagination over the filtered rows
+let filteredRows = [];
+let currentPage = 1;
+let pageSize = 50;
 
 function onDateFieldChange() {
     const on = !!document.getElementById("dateField").value;
@@ -327,7 +352,7 @@ function applyFilters() {
     );
     const dw = dateWindow();
     const rows = document.querySelectorAll("tbody tr");
-    let visible = 0;
+    filteredRows = [];
     rows.forEach(tr => {
         const matchText = !q
             || tr.dataset.title.includes(q)
@@ -347,22 +372,69 @@ function applyFilters() {
         }
         const show = matchText && active.has(tr.dataset.status)
             && kinds.has(tr.dataset.kind) && matchDate;
-        tr.hidden = !show;
         if (show) {
-            visible++;
+            filteredRows.push(tr);
         } else {
+            tr.hidden = true;
             tr.querySelector(".rowsel").checked = false;
         }
     });
-    document.getElementById("count").textContent =
-        `${visible} / ${rows.length}`;
-    document.getElementById("selAll").checked = false;
+    currentPage = 1;
+    renderPage();
+}
+
+function renderPage() {
+    const total = filteredRows.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    if (currentPage > totalPages) currentPage = totalPages;
+    if (currentPage < 1) currentPage = 1;
+    const start = (currentPage - 1) * pageSize;
+    const end = start + pageSize;
+    filteredRows.forEach((tr, i) => { tr.hidden = !(i >= start && i < end); });
+
+    const totalRows = document.querySelectorAll("tbody tr").length;
+    document.getElementById("count").textContent = `${total} / ${totalRows}`;
+
+    const shownFrom = total ? start + 1 : 0;
+    const shownTo = Math.min(end, total);
+    document.getElementById("pageInfo").textContent =
+        `${shownFrom}–${shownTo} of ${total} · page ${currentPage} / ${totalPages}`;
+    document.getElementById("pagePrev").disabled = currentPage <= 1;
+    document.getElementById("pageNext").disabled = currentPage >= totalPages;
+
+    syncSelAll();
     updateSel();
 }
 
+function gotoPage(p) {
+    currentPage = p;
+    renderPage();
+    window.scrollTo({top: 0, behavior: "smooth"});
+}
+
+function pageStep(delta) {
+    gotoPage(currentPage + delta);
+}
+
+function onPageSizeChange() {
+    pageSize = Number(document.getElementById("pageSize").value) || 50;
+    currentPage = 1;
+    renderPage();
+}
+
+// header checkbox reflects the whole filtered set (all pages), not just
+// the rows currently on screen.
+function syncSelAll() {
+    const boxes = filteredRows.map(tr => tr.querySelector(".rowsel"));
+    const checked = boxes.filter(b => b.checked).length;
+    const sel = document.getElementById("selAll");
+    sel.checked = boxes.length > 0 && checked === boxes.length;
+    sel.indeterminate = checked > 0 && checked < boxes.length;
+}
+
 function toggleAll(box) {
-    document.querySelectorAll("tbody tr:not([hidden]) .rowsel")
-        .forEach(cb => cb.checked = box.checked);
+    // select every filtered row, including those on other pages
+    filteredRows.forEach(tr => { tr.querySelector(".rowsel").checked = box.checked; });
     updateSel();
 }
 
@@ -371,6 +443,7 @@ function updateSel() {
     document.getElementById("selCount").textContent = n;
     const b = document.getElementById("bulkBtn");
     b.disabled = b.classList.contains("btn-busy") || n === 0;
+    syncSelAll();
 }
 
 // only the clicked button gets the busy state, not every action button

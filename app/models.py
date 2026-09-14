@@ -47,6 +47,8 @@ class Movie(Base):
     # from a plain YouTube search for "<title> <language> trailer").
     trailer_source = Column(String, nullable=True)
     trailer_file = Column(Text, nullable=True)
+    # Size of the downloaded trailer file in bytes.
+    trailer_size = Column(Integer, nullable=True)
     download_error = Column(Text, nullable=True)
 
     last_search = Column(DateTime, nullable=True)

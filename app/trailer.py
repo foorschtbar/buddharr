@@ -196,6 +196,7 @@ def _apply_candidate(movie: Movie, candidate: dict):
 
 def _mark_downloaded(db: Session, movie: Movie, path):
     movie.trailer_file = str(path)
+    movie.trailer_size = download.file_size(path)
     movie.download_error = None
     movie.status = "downloaded"
     logger.info(
