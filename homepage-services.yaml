@@ -1,21 +1,21 @@
-# Homepage service definition for TrailerBuddharr.
+# Homepage service definition for Buddharr.
 # Adapt the hostname if necessary.
 #
-# The icon is served by TrailerBuddharr itself at /icon.png (no auth needed).
+# The icon is served by Buddharr itself at /icon.png (no auth needed).
 # The X-API-Key header is required when the API key is configured.
 
 - Media:
-    - TrailerBuddharr:
-        icon: https://media.example.com/trailer/icon.png
-        href: https://media.example.com/trailer
-        siteMonitor: https://media.example.com/trailer/health
+    - Buddharr:
+        icon: https://media.example.com/buddharr/icon.png
+        href: https://media.example.com/buddharr
+        siteMonitor: https://media.example.com/buddharr/health
         description: Trailer downloader
         widget:
           type: customapi
-          url: https://media.example.com/trailer/api/stats
+          url: https://media.example.com/buddharr/api/stats
           method: GET
           headers:
-            X-API-Key: "YOUR_TRAILERBUDDHARR_API_KEY"
+            X-API-Key: "YOUR_BUDDHARR_API_KEY"
           display: block
           mappings:
             # - field: total_movies

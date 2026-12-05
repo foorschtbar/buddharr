@@ -1,0 +1,179 @@
+"""Housekeeper tab API: list, transfer queueing, delete."""
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+from jinja2 import Environment
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app import eventlog, hkapi, housekeeper, letterboxd, radarr, tgflow
+from app.database import Base
+from app.models import EventLog, Movie, WatchEvent
+
+NOW = datetime(2026, 12, 5, 20, 0)
+
+
+@pytest.fixture
+def db(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False},
+                           poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, autoflush=False)
+    for mod in (hkapi, housekeeper, eventlog):
+        monkeypatch.setattr(mod, "SessionLocal", Session)
+    monkeypatch.setattr(letterboxd, "configured", lambda: True)
+    monkeypatch.setattr(letterboxd, "blocked_for", lambda: 0)
+    monkeypatch.setattr(radarr, "radarr_configured", lambda: True)
+    s = Session()
+    yield s
+    s.close()
+
+
+def movie(db, tmdb, played=True, last=NOW, **kw):
+    m = Movie(kind="movie", arr_id=tmdb + 1000, tmdb_id=tmdb, title=f"Film {tmdb}", year=2020,
+              jf_played=played, jf_last_played=last, **kw)
+    db.add(m)
+    db.commit()
+    return m
+
+
+def test_template_parses():
+    src = (Path(__file__).parent.parent / "app/templates/index.html").read_text()
+    Environment().parse(src)
+    for tab in ("tab-housekeeper", "tab-trailer", "tab-log"):
+        assert f'id="{tab}"' in src
+
+
+def test_list_shows_latest_cycle_and_sent_flag(db):
+    a, b = movie(db, 1), movie(db, 2, played=False)
+    db.add(WatchEvent(tmdb_id=1, title="Film 1", watched_at=NOW, due_at=NOW, state="kept",
+                      rating=7, lb_status="sent"))
+    db.commit()
+    data = hkapi.movies()
+    by = {m["tmdb_id"]: m for m in data["movies"]}
+    assert by[1]["lb_sent"] and by[1]["cycle"]["rating"] == 7 and by[1]["played"]
+    assert by[2]["cycle"] is None and not by[2]["played"] and by[2]["known"]
+    assert data["letterboxd"] and data["radarr"]
+
+
+def test_transfer_queues_with_jellyfin_date_and_does_not_start_a_cycle(db):
+    m = movie(db, 1, last=datetime(2024, 3, 9, 21, 15))
+    out = hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=7))
+    assert out["queued"] == 1 and out["skipped"] == []
+    ev = db.scalar(select(WatchEvent))
+    assert (ev.state, ev.lb_status, ev.rating) == ("imported", "pending", 7)
+    assert ev.watched_at == datetime(2024, 3, 9, 21, 15)
+    assert ev.state not in housekeeper.OPEN_STATES
+    assert db.scalars(select(EventLog)).one().source == "letterboxd"
+
+
+def test_transfer_date_modes(db):
+    m = movie(db, 1)
+    hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=4, date_mode="custom", date="2023-01-02"))
+    assert db.scalar(select(WatchEvent)).watched_at.date().isoformat() == "2023-01-02"
+    with pytest.raises(HTTPException):
+        hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=4, date_mode="custom", date="nonsense"))
+    future = (datetime.utcnow() + timedelta(days=3)).strftime("%Y-%m-%d")
+    with pytest.raises(HTTPException):
+        hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=4, date_mode="custom", date=future))
+
+
+def test_transfer_skips_sent_pending_and_without_data(db):
+    sent, pend, no_tmdb, no_date = movie(db, 1), movie(db, 2), movie(db, 3), movie(db, 4, last=None)
+    no_tmdb.tmdb_id = None
+    db.add_all([
+        WatchEvent(tmdb_id=1, title="x", watched_at=NOW, due_at=NOW, state="kept", rating=6, lb_status="sent"),
+        WatchEvent(tmdb_id=2, title="x", watched_at=NOW, due_at=NOW, state="kept", rating=6, lb_status="pending"),
+    ])
+    db.commit()
+    ids = [sent.id, pend.id, no_tmdb.id, no_date.id]
+    out = hkapi.transfer(hkapi.TransferRequest(ids=ids, rating=6))
+    assert out["queued"] == 0
+    assert {s["reason"] for s in out["skipped"]} == {
+        "schon übertragen", "bereits in der Warteschlange", "keine TMDB-ID", "kein Jellyfin-Datum"}
+    # explicit repeat lets an already sent film through (it becomes a rewatch)
+    assert hkapi.transfer(hkapi.TransferRequest(ids=[sent.id], rating=6, repeat=True))["queued"] == 1
+
+
+def test_transfer_validates_input(db, monkeypatch):
+    m = movie(db, 1)
+    for bad in (0, 11):
+        with pytest.raises(HTTPException):
+            hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=bad))
+    monkeypatch.setattr(letterboxd, "configured", lambda: False)
+    with pytest.raises(HTTPException):
+        hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=6))
+
+
+def test_duplicate_ids_queue_once(db):
+    m = movie(db, 1)
+    assert hkapi.transfer(hkapi.TransferRequest(ids=[m.id, m.id], rating=6))["queued"] == 1
+
+
+def test_retry_failed_requeues(db):
+    db.add(WatchEvent(tmdb_id=1, title="x", watched_at=NOW, due_at=NOW, state="kept", rating=6,
+                      lb_status="failed", lb_attempts=3, lb_error="boom"))
+    db.commit()
+    assert hkapi.retry_failed() == {"requeued": 1}
+    ev = db.scalar(select(WatchEvent))
+    db.refresh(ev)
+    assert (ev.lb_status, ev.lb_attempts, ev.lb_error) == ("pending", 0, None)
+
+
+def test_queue_counts(db):
+    for st in ("pending", "pending", "failed", "sent"):
+        db.add(WatchEvent(tmdb_id=1, title="x", watched_at=NOW, due_at=NOW, state="kept", lb_status=st))
+    db.commit()
+    q = hkapi.queue()
+    assert (q["pending"], q["failed"], q["sent"]) == (2, 1, 1)
+
+
+def test_delete_removes_movie_closes_cycles_and_logs(db, monkeypatch):
+    m = movie(db, 1)
+    mid = m.id
+    db.add(WatchEvent(tmdb_id=1, title="Film 1", watched_at=NOW, due_at=NOW, state="asked_delete"))
+    db.commit()
+    seen = []
+    monkeypatch.setattr(tgflow, "_execute_delete", lambda snap: seen.append(snap) or {
+        "status": "deleted", "arr_id": 1001, "jellyfin": True, "exclusion": True, "detail": "DELETE ok"})
+    out = hkapi.delete(hkapi.IdsRequest(ids=[mid]))
+    assert out["results"][0]["status"] == "deleted" and seen[0]["arr_id"] == 1001
+    db.expire_all()
+    assert db.get(Movie, mid) is None
+    assert db.scalar(select(WatchEvent)).state == "deleted"
+    assert {e.source for e in db.scalars(select(EventLog))} == {"radarr", "jellyfin"}
+
+
+def test_failed_delete_keeps_the_movie(db, monkeypatch):
+    m = movie(db, 1)
+    monkeypatch.setattr(tgflow, "_execute_delete", lambda snap: {"status": "error", "error": "Radarr down"})
+    out = hkapi.delete(hkapi.IdsRequest(ids=[m.id]))
+    assert out["results"][0]["error"] == "Radarr down"
+    db.expire_all()
+    assert db.get(Movie, m.id) is not None
+    assert db.scalars(select(EventLog)).one().status == "err"
+
+
+def test_delete_refuses_a_movie_already_being_deleted_and_big_batches(db, monkeypatch):
+    m = movie(db, 1)
+    db.add(WatchEvent(tmdb_id=1, title="x", watched_at=NOW, due_at=NOW, state="deleting"))
+    db.commit()
+    monkeypatch.setattr(tgflow, "_execute_delete", lambda snap: pytest.fail("must not delete"))
+    assert hkapi.delete(hkapi.IdsRequest(ids=[m.id]))["results"][0]["status"] == "error"
+    with pytest.raises(HTTPException):
+        hkapi.delete(hkapi.IdsRequest(ids=list(range(hkapi.MAX_DELETE + 1))))
+    with pytest.raises(HTTPException):
+        hkapi.delete(hkapi.IdsRequest(ids=[]))
+
+
+def test_list_carries_item_id_and_browser_url(db, monkeypatch):
+    monkeypatch.setenv("JELLYFIN_URL", "http://jellyfin:8096")
+    monkeypatch.delenv("JELLYFIN_PUBLIC_URL", raising=False)
+    movie(db, 1, jf_item_id="abc123")
+    data = hkapi.movies()
+    assert data["movies"][0]["jf_item_id"] == "abc123" and data["jellyfin_url"] == "http://jellyfin:8096"
+    monkeypatch.setenv("JELLYFIN_PUBLIC_URL", "https://jf.example.com/")
+    assert hkapi.movies()["jellyfin_url"] == "https://jf.example.com"

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TrailerBuddharr</title>
+<title>Buddharr</title>
 <link rel="icon" type="image/png" href="{{ root_path }}/icon.png">
 <style>
 :root {
@@ -118,6 +118,59 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
   font-size: 11px; font-weight: 600; letter-spacing: .03em; vertical-align: middle;
   background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
 .badge.series { color: #b98cd6; border-color: #4a3c58; }
+
+/* tabs */
+.tabs { display: flex; gap: 4px; margin: -6px 0 18px; border-bottom: 1px solid var(--border); }
+.tab { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+  padding: 9px 16px; color: var(--muted); font-weight: 600; margin-bottom: -1px; }
+.tab:hover:not(:disabled) { color: var(--text); border-color: transparent; }
+.tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.tab .n { margin-left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+.tabpanel[hidden] { display: none; }
+
+/* housekeeper */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border);
+  color: var(--muted); }
+.chip.on { color: var(--ok); border-color: #2d5a36; }
+.chip.off { color: var(--warn); border-color: #5c4a22; }
+.notice { margin-top: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel-2); font-size: 13px; }
+.notice.warn { border-color: #5c4a22; color: var(--warn); }
+.notice.err { border-color: #6b2f2b; color: var(--err); }
+.lb { font-weight: 500; }
+.lb.sent { color: var(--ok); } .lb.pending { color: var(--info); }
+.lb.failed { color: var(--err); } .lb.none { color: var(--muted); }
+.stars { color: #e6b64a; letter-spacing: 1px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px;
+  background: var(--muted); }
+.dot.played { background: var(--ok); } .dot.unknown { background: var(--border); }
+.more { margin-top: 12px; text-align: center; }
+dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  border-radius: 10px; padding: 20px 22px; max-width: 520px; width: calc(100% - 40px); }
+dialog::backdrop { background: rgba(0,0,0,.6); }
+dialog h2 { margin: 0 0 10px; font-size: 16px; }
+dialog ul { margin: 10px 0; padding-left: 20px; max-height: 240px; overflow: auto; }
+dialog p.msg { white-space: pre-line; margin: 0; }
+dialog .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+button.destructive { background: var(--err); border-color: var(--err); color: #fff; }
+button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0645c; }
+
+/* logbook */
+.logrow { display: grid; grid-template-columns: 130px 110px 1fr; gap: 12px; padding: 9px 4px;
+  border-bottom: 1px solid var(--border); }
+.logrow .when { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.logrow .detail { color: var(--muted); font-size: 12px; font-family: ui-monospace, monospace;
+  margin-top: 2px; word-break: break-word; }
+.src { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.src.letterboxd { color: #40bcf4; } .src.telegram { color: #5ab0e8; } .src.jellyfin { color: #a78bfa; }
+.src.radarr { color: #f5c542; } .src.trailer { color: var(--muted); }
+.logrow.warn .txt::before, .logrow.err .txt::before { content: ""; display: inline-block; width: 8px;
+  height: 8px; border-radius: 50%; margin-right: 7px; }
+.logrow.warn .txt::before { background: var(--warn); } .logrow.err .txt::before { background: var(--err); }
+.feat { color: var(--muted); font-size: 11px; display: block; text-transform: none; font-weight: 400; }
+@media (max-width: 700px) { .logrow { grid-template-columns: 1fr; gap: 2px; } }
 </style>
 </head>
 <body>
@@ -127,8 +180,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 <div class="brand">
 <img class="brand-icon" src="{{ root_path }}/icon.png" alt="" aria-hidden="true">
 <div>
-<h1>TrailerBuddharr</h1>
-<p class="tagline">Automated trailer enlightenment.</p>
+<h1>Buddharr</h1>
+<p class="tagline">Automated media enlightenment.</p>
 </div>
 </div>
 {% if auth_configured %}
@@ -136,6 +189,80 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 {% endif %}
 </div>
 
+<nav class="tabs" role="tablist">
+<button class="tab" data-tab="housekeeper" role="tab" onclick="showTab('housekeeper')">Housekeeper</button>
+<button class="tab" data-tab="trailer" role="tab" onclick="showTab('trailer')">Trailer</button>
+<button class="tab" data-tab="log" role="tab" onclick="showTab('log')">Logbuch</button>
+</nav>
+
+<section id="tab-housekeeper" class="tabpanel" hidden>
+<div class="panel">
+<div class="chips" id="hkChips"></div>
+<div id="hkQueue" class="notice" hidden></div>
+<div class="toolbar" style="margin-top:14px">
+<input type="search" id="hkQ" placeholder="Titel oder TMDB-ID …" oninput="hkRender(true)">
+<div class="filters">
+<label><input type="checkbox" class="hkw" value="played" checked onchange="hkRender(true)"> Gesehen</label>
+<label><input type="checkbox" class="hkw" value="unplayed" onchange="hkRender(true)"> Nicht gesehen</label>
+</div>
+<select id="hkLb" onchange="hkRender(true)" aria-label="Letterboxd-Status">
+<option value="">Letterboxd: alle</option>
+<option value="open">noch nicht übertragen</option>
+<option value="pending">wartet auf Übertragung</option>
+<option value="sent">übertragen</option>
+<option value="failed">fehlgeschlagen</option>
+</select>
+<span id="hkCount" style="margin-left:auto;color:var(--muted);font-size:12px"></span>
+<button onclick="hkReload(this)" title="Liste neu laden">Neu laden</button>
+</div>
+<div class="toolbar" style="margin-top:12px">
+<label class="datesel">Bewertung
+<select id="hkRating">
+<option value="1">½</option><option value="2">★</option><option value="3">★½</option>
+<option value="4">★★</option><option value="5">★★½</option><option value="6">★★★</option>
+<option value="7">★★★½</option><option value="8" selected>★★★★</option><option value="9">★★★★½</option>
+<option value="10">★★★★★</option>
+</select></label>
+<label class="datesel">Datum
+<select id="hkDate" onchange="document.getElementById('hkDay').hidden = this.value !== 'custom'">
+<option value="jellyfin">zuletzt gesehen (Jellyfin)</option>
+<option value="today">heute</option>
+<option value="custom">eigenes Datum …</option>
+</select></label>
+<input type="date" id="hkDay" hidden aria-label="Datum">
+<label class="datesel"><input type="checkbox" id="hkRepeat"> auch bereits übertragene (als Rewatch)</label>
+<span class="toolbar" style="margin-left:auto">
+<button id="hkSend" class="primary" onclick="hkTransfer(this)" disabled>In Letterboxd übertragen (<span class="hkn">0</span>)</button>
+<button id="hkDelete" class="danger" onclick="hkAskDelete()" disabled>Aus Radarr löschen (<span class="hkn">0</span>)</button>
+</span>
+</div>
+</div>
+
+<div class="panel">
+<table>
+<thead><tr>
+<th><input type="checkbox" id="hkAll" onchange="hkToggleAll(this)" aria-label="Alle gefilterten auswählen"></th>
+<th>Film</th><th>Jellyfin</th><th>Letterboxd</th><th>Housekeeper</th>
+</tr></thead>
+<tbody id="hkBody"></tbody>
+</table>
+<div class="more"><button id="hkMore" onclick="hkRender(false, true)" hidden>Mehr anzeigen</button></div>
+</div>
+
+<dialog id="hkDialog">
+<h2>Aus Radarr löschen?</h2>
+<p>Diese Filme werden samt Dateien aus Radarr entfernt und auf die Import-Exclusion-Liste gesetzt.
+Das lässt sich nicht rückgängig machen.</p>
+<ul id="hkDelList"></ul>
+<div class="actions">
+<button onclick="document.getElementById('hkDialog').close()">Abbrechen</button>
+<button id="hkDelGo" class="destructive" onclick="hkDelete(this)">Endgültig löschen</button>
+</div>
+</dialog>
+</section>
+
+
+<section id="tab-trailer" class="tabpanel" hidden>
 <div class="panel">
 <div class="stats">
 <div class="stat"><b>{{ movies|selectattr("kind", "equalto", "movie")|list|length }}</b><span>Movies</span></div>
@@ -207,7 +334,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 <button id="clearBtn" onclick="clearFilters()" style="margin-left:auto">Clear filters</button>
 </div>
 
-<table>
+<table id="trailerTable">
 <thead>
 <tr>
 <th><input type="checkbox" id="selAll" onchange="toggleAll(this)" aria-label="Select all filtered (across pages)" title="Select all filtered rows, including other pages"></th>
@@ -276,10 +403,44 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 </label>
 </div>
 </div>
+</section>
+
+<section id="tab-log" class="tabpanel" hidden>
+<div class="panel">
+<div class="toolbar" style="margin-bottom:10px">
+<div class="filters">
+<label><input type="radio" name="logf" value="" checked onchange="logReload()"> Alles</label>
+<label><input type="radio" name="logf" value="housekeeper" onchange="logReload()"> Housekeeper</label>
+<label><input type="radio" name="logf" value="trailer" onchange="logReload()"> Trailer</label>
+</div>
+<select id="logSrc" onchange="logReload()" aria-label="Quelle">
+<option value="">Quelle: alle</option>
+<option value="letterboxd">Letterboxd</option><option value="telegram">Telegram</option>
+<option value="jellyfin">Jellyfin</option><option value="radarr">Radarr</option>
+<option value="trailer">Trailer</option>
+</select>
+<label class="datesel"><input type="checkbox" id="logProblems" onchange="logRender()"> nur Warnungen und Fehler</label>
+<span id="logCount" style="margin-left:auto;color:var(--muted);font-size:12px"></span>
+<button onclick="logReload()" title="Logbuch neu laden">Neu laden</button>
+</div>
+<div id="logList"></div>
+<div class="more"><button id="logMore" onclick="logLoad(true)" hidden>Ältere laden</button></div>
+</div>
+</section>
+
+
+<dialog id="confirmDialog">
+<h2 id="confirmTitle"></h2>
+<p class="msg" id="confirmMsg"></p>
+<div class="actions">
+<button id="confirmNo"></button>
+<button id="confirmYes"></button>
+</div>
+</dialog>
 
 <footer class="footer">
-TrailerBuddharr ·
-<a href="https://github.com/foorschtbar/trailerbuddharr" target="_blank" rel="noopener">GitHub</a>
+Buddharr ·
+<a href="https://github.com/foorschtbar/buddharr" target="_blank" rel="noopener">GitHub</a>
 </footer>
 
 </div>
@@ -351,7 +512,7 @@ function applyFilters() {
         [...document.querySelectorAll(".fkind:checked")].map(c => c.value)
     );
     const dw = dateWindow();
-    const rows = document.querySelectorAll("tbody tr");
+    const rows = document.querySelectorAll("#trailerTable tbody tr");
     filteredRows = [];
     rows.forEach(tr => {
         const matchText = !q
@@ -392,7 +553,7 @@ function renderPage() {
     const end = start + pageSize;
     filteredRows.forEach((tr, i) => { tr.hidden = !(i >= start && i < end); });
 
-    const totalRows = document.querySelectorAll("tbody tr").length;
+    const totalRows = document.querySelectorAll("#trailerTable tbody tr").length;
     document.getElementById("count").textContent = `${total} / ${totalRows}`;
 
     const shownFrom = total ? start + 1 : 0;
@@ -539,9 +700,10 @@ function downloadMovie(id, btn) {
 }
 
 async function resetMovie(id, btn) {
-    if (!confirm(
+    if (!await askConfirm(
         "Delete the trailer and reset this title to “New”?\n\n" +
-        "An already downloaded trailer file will be removed from disk."
+        "An already downloaded trailer file will be removed from disk.",
+        {title: "Reset title?", ok: "Reset", danger: true}
     )) return;
     markBusy(btn, true);
     let res;
@@ -564,20 +726,20 @@ async function resetMovie(id, btn) {
     location.reload();
 }
 
-function downloadSelected(btn) {
+async function downloadSelected(btn) {
     const ids = [...document.querySelectorAll(".rowsel:checked")].map(cb => Number(cb.value));
     if (!ids.length) return;
-    if (!confirm(`Download ${ids.length} title(s)?`)) return;
+    if (!await askConfirm(`Download ${ids.length} title(s)?`, {title: "Download selection", ok: "Download"})) return;
     startDownload(`${ROOT}/api/movies/download`, {ids}, btn);
 }
 
-function downloadAll(btn) {
-    if (!confirm("Download trailers for all new titles?")) return;
+async function downloadAll(btn) {
+    if (!await askConfirm("Download trailers for all new titles?", {title: "Download all new", ok: "Download"})) return;
     startDownload(`${ROOT}/api/download-all`, null, btn);
 }
 
 async function syncRadarr(btn) {
-    if (!confirm("Fetch the movie list from Radarr? Movies Radarr no longer has will be removed.")) return;
+    if (!await askConfirm("Fetch the movie list from Radarr? Movies Radarr no longer has will be removed.", {title: "Fetch from Radarr", ok: "Fetch"})) return;
     markBusy(btn, true);
     let res;
     try {
@@ -599,7 +761,7 @@ async function syncRadarr(btn) {
 }
 
 async function syncSonarr(btn) {
-    if (!confirm("Fetch the series list from Sonarr? Series Sonarr no longer has will be removed.")) return;
+    if (!await askConfirm("Fetch the series list from Sonarr? Series Sonarr no longer has will be removed.", {title: "Fetch from Sonarr", ok: "Fetch"})) return;
     markBusy(btn, true);
     let res;
     try {
@@ -620,8 +782,318 @@ async function syncSonarr(btn) {
     location.reload();
 }
 
+
+// ---- tabs ----------------------------------------------------------------
+const TABS = ["housekeeper", "trailer", "log"];
+let liveTimer = null;
+const LIVE_MS = 10000;
+
+function currentTab() {
+    return TABS.find(t => !document.getElementById("tab-" + t).hidden);
+}
+
+function liveRefresh() {
+    if (document.hidden) return;
+    const tab = currentTab();
+    if (tab === "housekeeper") hkLoad(true);
+    if (tab === "log") logLoad(false, true);
+}
+document.addEventListener("visibilitychange", liveRefresh);
+
+function showTab(name) {
+    if (!TABS.includes(name)) name = "housekeeper";
+    TABS.forEach(t => {
+        document.getElementById("tab-" + t).hidden = t !== name;
+        document.querySelector(`.tab[data-tab="${t}"]`).classList.toggle("active", t === name);
+    });
+    history.replaceState(null, "", "#" + name);
+    clearInterval(liveTimer);
+    if (name === "housekeeper") hkLoad();
+    if (name === "log") logReload();
+    if (name !== "trailer") liveTimer = setInterval(liveRefresh, LIVE_MS);
+}
+
+// Modal replacement for window.confirm(); resolves true on OK, false otherwise.
+function askConfirm(message, {title = "Bestätigen", ok = "OK", cancel = "Cancel", danger = false} = {}) {
+    const dlg = document.getElementById("confirmDialog");
+    const yes = document.getElementById("confirmYes"), no = document.getElementById("confirmNo");
+    document.getElementById("confirmTitle").textContent = title;
+    document.getElementById("confirmMsg").textContent = message;
+    yes.textContent = ok; no.textContent = cancel;
+    yes.className = danger ? "destructive" : "primary";
+    return new Promise(resolve => {
+        const done = v => { yes.onclick = no.onclick = dlg.onclose = null; if (dlg.open) dlg.close(); resolve(v); };
+        yes.onclick = () => done(true);
+        no.onclick = () => done(false);
+        dlg.onclose = () => done(false);   // Esc
+        dlg.showModal();
+        no.focus();
+    });
+}
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
+    ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const when = iso => iso ? new Date(iso + "Z").toLocaleString("de-DE",
+    {day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit"}) : "—";
+const day = iso => iso ? new Date(iso + "Z").toLocaleDateString("de-DE") : "—";
+const stars = h => h ? "★".repeat(Math.floor(h / 2)) + (h % 2 ? "½" : "") : "";
+
+async function getJSON(url) {
+    const res = await fetch(url);
+    if (toLoginIf401(res)) throw new Error("login");
+    if (!res.ok) throw new Error(res.status);
+    return res.json();
+}
+async function postJSON(url, body) {
+    const res = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body || {})});
+    if (toLoginIf401(res)) throw new Error("login");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || res.status);
+    return data;
+}
+
+// ---- housekeeper ---------------------------------------------------------
+let hkJf = "", hkMovies = [], hkFiltered = [], hkShown = 100, hkSel = new Set();
+const HK_STATE = {grace: "Karenzzeit", due: "gleich dran", asked_rating: "fragt nach Bewertung",
+    asked_delete: "fragt nach Löschen", confirm_delete: "wartet auf Bestätigung",
+    deleting: "wird gelöscht", kept: "behalten", deleted: "gelöscht", cancelled: "verworfen",
+    imported: "manuell übertragen"};
+const LB_TEXT = {sent: "übertragen", pending: "wartet", failed: "fehlgeschlagen", none: "—", skipped: "—"};
+
+let hkSig = "";
+
+async function hkReload(btn) {
+    markBusy(btn, true);
+    await hkLoad();
+    markBusy(btn, false);
+}
+
+// silent = background refresh: keeps filters, selection and "show more", and
+// leaves the table alone when nothing changed.
+async function hkLoad(silent) {
+    try {
+        const data = await getJSON(`${ROOT}/api/housekeeper/movies`);
+        const sig = JSON.stringify(data);
+        const changed = sig !== hkSig;
+        hkSig = sig;
+        if (silent && !changed) { hkQueue(); return; }
+        hkMovies = data.movies;
+        hkJf = data.jellyfin_url || "";
+        const chip = (ok, name) => `<span class="chip ${ok ? "on" : "off"}">${name}: ${ok ? "aktiv" : "nicht konfiguriert"}</span>`;
+        document.getElementById("hkChips").innerHTML =
+            chip(data.housekeeper, "Jellyfin") + chip(data.radarr, "Radarr") + chip(data.letterboxd, "Letterboxd");
+        document.getElementById("hkSend").dataset.ok = data.letterboxd ? "1" : "";
+        document.getElementById("hkDelete").dataset.ok = data.radarr ? "1" : "";
+        const keep = new Set(hkMovies.map(m => m.id));
+        hkSel = new Set([...hkSel].filter(id => keep.has(id)));
+        hkRender(!silent);
+        hkQueue();
+    } catch (e) {
+        if (!silent && e.message !== "login") document.getElementById("hkBody").innerHTML =
+            `<tr><td colspan="5" class="meta">Konnte die Liste nicht laden (${esc(e.message)}).</td></tr>`;
+    }
+}
+
+function hkLinks(m) {
+    const out = [];
+    if (hkJf && m.jf_item_id)
+        out.push(`<a href="${esc(hkJf)}/web/index.html#!/details?id=${encodeURIComponent(m.jf_item_id)}" target="_blank" rel="noopener">Jellyfin ↗</a>`);
+    if (m.tmdb_id)
+        out.push(`<a href="https://letterboxd.com/tmdb/${m.tmdb_id}/" target="_blank" rel="noopener">Letterboxd ↗</a>`);
+    return out.join(" · ");
+}
+
+function hkLbKey(m) {
+    const st = m.cycle ? m.cycle.lb_status : "none";
+    if (m.lb_sent) return "sent";
+    return st === "pending" || st === "failed" ? st : "open";
+}
+
+function hkRender(reset, more) {
+    if (more) hkShown += 100;
+    else if (reset) hkShown = 100;
+    const q = document.getElementById("hkQ").value.trim().toLowerCase();
+    const w = new Set([...document.querySelectorAll(".hkw:checked")].map(c => c.value));
+    const lb = document.getElementById("hkLb").value;
+    hkFiltered = hkMovies.filter(m =>
+        (!q || m.title.toLowerCase().includes(q) || String(m.tmdb_id || "").includes(q))
+        && w.has(m.played ? "played" : "unplayed")
+        && (!lb || hkLbKey(m) === lb));
+    const rows = hkFiltered.slice(0, hkShown).map(m => {
+        const c = m.cycle, key = hkLbKey(m);
+        const lbCell = key === "sent" ? `<span class="lb sent">übertragen</span>` : key === "pending"
+            ? `<span class="lb pending">wartet</span>` : key === "failed"
+            ? `<span class="lb failed">fehlgeschlagen</span>` : `<span class="lb none">—</span>`;
+        const rating = c && c.rating ? ` <span class="stars">${stars(c.rating)}</span>` : "";
+        const err = c && c.lb_status === "failed" && c.lb_error ? `<div class="state-line err">${esc(c.lb_error)}</div>` : "";
+        const jf = !m.known ? `<span class="dot unknown"></span>unbekannt`
+            : `<span class="dot ${m.played ? "played" : ""}"></span>${m.played ? "gesehen" : "nicht gesehen"}`;
+        return `<tr>
+<td><input type="checkbox" class="hksel" value="${m.id}" ${hkSel.has(m.id) ? "checked" : ""} onchange="hkPick(this)" aria-label="${esc(m.title)} auswählen"></td>
+<td><span class="title">${esc(m.title)}</span>${m.year ? ` <span class="year">${m.year}</span>` : ""}
+<div class="meta">TMDB ${m.tmdb_id || "—"}${m.imported ? " · importiert " + day(m.imported) : ""}</div>
+<div class="meta links">${hkLinks(m)}</div></td>
+<td>${jf}${m.last_played ? `<div class="meta">zuletzt ${when(m.last_played)}</div>` : ""}</td>
+<td>${lbCell}${rating}${err}</td>
+<td>${c ? esc(HK_STATE[c.state] || c.state) + `<div class="meta">${when(c.watched_at)}</div>` : "—"}</td>
+</tr>`;
+    });
+    document.getElementById("hkBody").innerHTML = rows.join("") ||
+        `<tr><td colspan="5" class="meta">Keine Filme für diese Filter.</td></tr>`;
+    document.getElementById("hkMore").hidden = hkFiltered.length <= hkShown;
+    document.getElementById("hkCount").textContent = `${hkFiltered.length} / ${hkMovies.length}`;
+    hkSync();
+}
+
+function hkPick(box) {
+    const id = Number(box.value);
+    box.checked ? hkSel.add(id) : hkSel.delete(id);
+    hkSync();
+}
+function hkToggleAll(box) {
+    hkFiltered.forEach(m => box.checked ? hkSel.add(m.id) : hkSel.delete(m.id));
+    document.querySelectorAll(".hksel").forEach(c => c.checked = box.checked);
+    hkSync();
+}
+function hkSync() {
+    const n = hkSel.size;
+    document.querySelectorAll(".hkn").forEach(e => e.textContent = n);
+    document.getElementById("hkSend").disabled = !n || !document.getElementById("hkSend").dataset.ok;
+    document.getElementById("hkDelete").disabled = !n || !document.getElementById("hkDelete").dataset.ok;
+    const all = document.getElementById("hkAll");
+    const inSel = hkFiltered.filter(m => hkSel.has(m.id)).length;
+    all.checked = hkFiltered.length > 0 && inSel === hkFiltered.length;
+    all.indeterminate = inSel > 0 && inSel < hkFiltered.length;
+}
+
+async function hkTransfer(btn) {
+    const mode = document.getElementById("hkDate").value;
+    const date = document.getElementById("hkDay").value;
+    if (mode === "custom" && !date) { alert("Bitte ein Datum wählen."); return; }
+    const n = hkSel.size, r = Number(document.getElementById("hkRating").value);
+    if (!await askConfirm(`${n} Film(e) mit ${stars(r)} ins Letterboxd-Tagebuch eintragen?\n\n` +
+        "Die Übertragung läuft langsam im Hintergrund (ein Film etwa alle 30 Sekunden), " +
+        "damit Letterboxd nicht drosselt.", {title: "In Letterboxd übertragen?", ok: "Übertragen", cancel: "Abbrechen"})) return;
+    markBusy(btn, true);
+    try {
+        const res = await postJSON(`${ROOT}/api/housekeeper/transfer`, {
+            ids: [...hkSel], rating: r, date_mode: mode, date: date || null,
+            repeat: document.getElementById("hkRepeat").checked});
+        let msg = `${res.queued} Film(e) vorgemerkt.`;
+        if (res.skipped.length) msg += `\n\nÜbersprungen:\n` +
+            res.skipped.slice(0, 15).map(s => `• ${s.title || s.id}: ${s.reason}`).join("\n") +
+            (res.skipped.length > 15 ? `\n… und ${res.skipped.length - 15} weitere` : "");
+        alert(msg);
+        hkSel.clear();
+        await hkLoad();
+    } catch (e) {
+        if (e.message !== "login") alert("Fehler: " + e.message);
+    }
+    markBusy(btn, false);
+    hkSync();
+}
+
+function hkAskDelete() {
+    const picked = hkMovies.filter(m => hkSel.has(m.id));
+    if (!picked.length) return;
+    document.getElementById("hkDelList").innerHTML =
+        picked.map(m => `<li>${esc(m.title)}${m.year ? " (" + m.year + ")" : ""}</li>`).join("");
+    document.getElementById("hkDialog").showModal();
+}
+
+async function hkDelete(btn) {
+    markBusy(btn, true);
+    try {
+        const res = await postJSON(`${ROOT}/api/housekeeper/delete`, {ids: [...hkSel]});
+        document.getElementById("hkDialog").close();
+        const bad = res.results.filter(r => r.status === "error");
+        const ok = res.results.length - bad.length;
+        let msg = `${ok} Film(e) gelöscht.`;
+        const noExcl = res.results.filter(r => r.exclusion === false);
+        if (noExcl.length) msg += `\n\nNicht auf der Exclusion-Liste gefunden, bitte in Radarr prüfen:\n` +
+            noExcl.map(r => "• " + r.title).join("\n");
+        if (bad.length) msg += `\n\nFehlgeschlagen:\n` + bad.map(r => `• ${r.title || r.id}: ${r.error}`).join("\n");
+        alert(msg);
+        res.results.filter(r => r.status !== "error").forEach(r => hkSel.delete(r.id));
+        await hkLoad();
+    } catch (e) {
+        if (e.message !== "login") { document.getElementById("hkDialog").close(); alert("Fehler: " + e.message); }
+    }
+    markBusy(btn, false);
+}
+
+async function hkQueue() {
+    const box = document.getElementById("hkQueue");
+    try {
+        const q = await getJSON(`${ROOT}/api/housekeeper/queue`);
+        const parts = [];
+        if (q.pending) parts.push(`${q.pending} Bewertung(en) warten auf Letterboxd`);
+        if (q.paused_for) parts.push(`Letterboxd drosselt, weiter in ${Math.ceil(q.paused_for / 60)} min`);
+        if (q.failed) parts.push(`${q.failed} fehlgeschlagen <button onclick="hkRetry(this)">Erneut versuchen</button>`);
+        box.hidden = !parts.length;
+        box.className = "notice" + (q.failed ? " err" : q.paused_for ? " warn" : "");
+        box.innerHTML = parts.join(" · ");
+    } catch (e) { /* retried on the next load */ }
+}
+
+async function hkRetry(btn) {
+    markBusy(btn, true);
+    try { await postJSON(`${ROOT}/api/housekeeper/retry-failed`); } catch (e) { alert("Fehler: " + e.message); }
+    hkLoad();
+}
+
+// ---- logbook -------------------------------------------------------------
+let logRows = [], logDone = false;
+
+function logQuery(before) {
+    const p = new URLSearchParams({limit: 100});
+    const f = document.querySelector("input[name=logf]:checked").value;
+    const src = document.getElementById("logSrc").value;
+    if (f) p.set("feature", f);
+    if (src) p.set("source", src);
+    if (before) p.set("before", before);
+    return `${ROOT}/api/log?${p}`;
+}
+
+function logReload() { logRows = []; logDone = false; logLoad(false); }
+
+async function logLoad(older, refresh) {
+    try {
+        if (older) {
+            const rows = await getJSON(logQuery(logRows.length ? logRows[logRows.length - 1].id : null));
+            logRows = logRows.concat(rows);
+            logDone = rows.length < 100;
+        } else {
+            const rows = await getJSON(logQuery(null));
+            if (refresh && rows.length) {   // keep older pages already loaded
+                const newest = new Set(rows.map(r => r.id));
+                logRows = rows.concat(logRows.filter(r => !newest.has(r.id) && r.id < rows[rows.length - 1].id));
+            } else {
+                logRows = rows;
+                logDone = rows.length < 100;
+            }
+        }
+        logRender();
+    } catch (e) { /* keep what is shown */ }
+}
+
+function logRender() {
+    const problems = document.getElementById("logProblems").checked;
+    const rows = logRows.filter(r => !problems || r.status !== "ok");
+    document.getElementById("logList").innerHTML = rows.map(r => `
+<div class="logrow ${esc(r.status)}">
+<div class="when">${when(r.ts)}</div>
+<div><span class="src ${esc(r.source)}">${esc(r.source)}</span><span class="feat">${r.feature === "housekeeper" ? "Housekeeper" : "Trailer"}</span></div>
+<div><div class="txt">${esc(r.text)}</div>${r.detail ? `<div class="detail">${esc(r.detail)}</div>` : ""}</div>
+</div>`).join("") || `<div class="meta" style="padding:12px 4px">Noch keine Einträge.</div>`;
+    document.getElementById("logMore").hidden = logDone;
+    document.getElementById("logCount").textContent = `${rows.length} Einträge`;
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
     applyFilters();
+    showTab(location.hash.slice(1));
     try {
         const res = await fetch(`${ROOT}/api/progress`);
         if (toLoginIf401(res)) return;

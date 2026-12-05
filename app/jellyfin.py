@@ -1,7 +1,9 @@
 import logging
 import os
+import re
 import threading
 import time
+from datetime import datetime, timezone
 
 import requests
 
@@ -127,4 +129,129 @@ def refresh_item(tmdb_id=None, path=None, kind="movie") -> bool:
         return True
     except Exception as exc:  # noqa: BLE001 - never break a trailer search
         logger.warning("Jellyfin refresh failed (tmdb=%s): %s", tmdb_id, exc)
+        return False
+
+
+# --- watch state (Housekeeper) --------------------------------------------
+# Read-only: asks Jellyfin which movies the configured user has played.
+
+_user_lock = threading.Lock()
+_user_cache = {"id": None}
+
+
+def parse_jellyfin_date(value):
+    """Parse Jellyfin's ISO timestamps (``2026-12-05T14:02:11.0000000Z``,
+    seven fractional digits) into a naive-UTC ``datetime`` like the rest of
+    the app. Returns ``None`` for empty or unparsable values."""
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip().replace("Z", "+00:00")
+    text = re.sub(r"(\.\d{6})\d+", r"\1", text)  # keep microseconds only
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.year <= 1:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def resolve_user_id():
+    """The Jellyfin user the Housekeeper watches: ``JELLYFIN_USER_ID``, or
+    ``JELLYFIN_USERNAME`` resolved through ``GET /Users``. ``None`` when
+    neither is set or the name is unknown. The result is cached."""
+    explicit = os.environ.get("JELLYFIN_USER_ID", "").strip()
+    if explicit:
+        return explicit
+    name = os.environ.get("JELLYFIN_USERNAME", "").strip()
+    if not name or not jellyfin_configured():
+        return None
+    with _user_lock:
+        if _user_cache["id"]:
+            return _user_cache["id"]
+        resp = requests.get(f"{_base_url()}/Users", headers=_headers(), timeout=15)
+        resp.raise_for_status()
+        for user in resp.json():
+            if (user.get("Name") or "").lower() == name.lower():
+                _user_cache["id"] = user.get("Id")
+                return _user_cache["id"]
+    logger.warning("Jellyfin: no user named %r", name)
+    return None
+
+
+def _state_from_item(item: dict) -> dict:
+    data = item.get("UserData") or {}
+    return {
+        "item_id": item.get("Id"),
+        "tmdb_id": (item.get("ProviderIds") or {}).get("Tmdb"),
+        "path": item.get("Path"),
+        "name": item.get("Name"),
+        "played": bool(data.get("Played")),
+        "play_count": data.get("PlayCount") or 0,
+        "last_played": parse_jellyfin_date(data.get("LastPlayedDate")),
+    }
+
+
+_ITEM_PARAMS = {
+    "includeItemTypes": "Movie",
+    "fields": "ProviderIds,Path",
+    "enableUserData": "true",
+    "enableImages": "false",
+}
+
+
+def list_movie_states(user_id: str) -> list[dict]:
+    """Every movie with the user's watch state (one request)."""
+    resp = requests.get(
+        f"{_base_url()}/Items",
+        params={**_ITEM_PARAMS, "userId": user_id, "recursive": "true"},
+        headers=_headers(),
+        timeout=60,
+    )
+    resp.raise_for_status()
+    return [_state_from_item(i) for i in resp.json().get("Items", []) if i.get("Id")]
+
+
+def get_movie_state(user_id: str, item_id: str):
+    """Authoritative state of one movie, or ``None`` if Jellyfin does not
+    know the item (or it is not a movie)."""
+    resp = requests.get(
+        f"{_base_url()}/Items",
+        params={**_ITEM_PARAMS, "userId": user_id, "ids": item_id},
+        headers=_headers(),
+        timeout=15,
+    )
+    resp.raise_for_status()
+    items = resp.json().get("Items", [])
+    return _state_from_item(items[0]) if items else None
+
+
+def notify_media_deleted(path) -> bool:
+    """Tell Jellyfin a movie's files are gone so it drops the item soon (the
+    same call Radarr's Jellyfin connection makes), falling back to a library
+    refresh. Best-effort: returns whether either call worked, never raises."""
+    if not jellyfin_configured():
+        return False
+    if path:
+        try:
+            resp = requests.post(
+                f"{_base_url()}/Library/Media/Updated",
+                json={"Updates": [{"Path": path, "UpdateType": "Deleted"}]},
+                headers=_headers(),
+                timeout=15,
+            )
+            resp.raise_for_status()
+            return True
+        except Exception as exc:  # noqa: BLE001 - fall back to a full refresh
+            logger.warning("Jellyfin Media/Updated failed (%s): %s", path, exc)
+    try:
+        resp = requests.post(
+            f"{_base_url()}/Library/Refresh", headers=_headers(), timeout=15
+        )
+        resp.raise_for_status()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Jellyfin library refresh failed: %s", exc)
         return False

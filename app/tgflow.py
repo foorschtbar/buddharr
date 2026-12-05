@@ -1,0 +1,523 @@
+"""Housekeeper, Telegram part: ask for a rating, then whether to delete.
+
+Flow of a ``WatchEvent`` (state in brackets)::
+
+    due ──send──> "Bewertung?" (asked_rating)
+        ──star / skip──> "Film löschen?" (asked_delete)
+        ──Behalten──> kept
+        ──Löschen──> "Wirklich löschen?" (confirm_delete)
+            ──Ja──> deleting ──> deleted (Radarr removes files + movie and
+                                  adds the import exclusion; Jellyfin is told)
+            ──Abbrechen──> back to asked_delete
+
+Rules that keep the destructive step safe:
+
+* Only callbacks from ``TELEGRAM_CHAT_ID`` are processed.
+* Every button carries the cycle id and is only valid in the matching
+  state *and* on the message that belongs to the cycle; old or repeated
+  taps are answered with "already done" and change nothing.
+* The state is committed before the message is edited, and all state
+  lives in the database, so buttons keep working after a restart.
+* Before deleting, Radarr is asked for the movie and its TMDB id must
+  match the one that was watched (ids are never trusted blindly). A
+  movie Radarr no longer knows counts as already deleted.
+* The delete runs outside the shared lock (a big file on a NAS can take a
+  while); the transient state ``deleting`` blocks a double tap, and a
+  cycle stuck there after a crash is resolved by ``recover_stuck_deletes``.
+"""
+import logging
+import os
+import re
+import threading
+import time
+from datetime import timedelta
+from typing import NamedTuple
+
+from sqlalchemy import select
+
+from . import housekeeper, jellyfin, radarr, telegram
+from .database import SessionLocal
+from .eventlog import log_event
+from .models import Meta, Movie, WatchEvent
+
+logger = logging.getLogger("app.tgflow")
+
+# Cycles that were never asked about and are older than this are dropped
+# (e.g. Telegram was configured weeks after the movie was watched).
+MAX_ASK_AGE = timedelta(days=14)
+MAX_SENDS_PER_TICK = 3
+# A cycle stuck in "deleting" (crash mid-delete) is looked at after this long.
+STUCK_DELETE_AFTER = timedelta(minutes=10)
+
+_CALLBACK_RE = re.compile(r"^([rsdc]):(\d+)(?::(\d+|[yn]))?$")
+
+
+class Reply(NamedTuple):
+    """What to show after a valid tap; ``delete`` asks the caller to run the
+    delete (outside the lock) once the state is committed."""
+    text: str
+    keyboard: list
+    toast: str
+    delete: bool = False
+
+
+# --- texts and keyboards ---------------------------------------------------
+
+def _title(ev) -> str:
+    return f"{ev.title} ({ev.year})" if ev.year else ev.title
+
+
+def _rating_text(rating) -> str:
+    if rating is None:
+        return "ohne Bewertung"
+    return f"{rating / 2:g}".replace(".", ",") + " ★"
+
+
+def _half_label(i: int) -> str:
+    whole, half = divmod(i, 2)
+    if whole == 0:
+        return "½"
+    return f"{whole}½" if half else str(whole)
+
+
+def rating_keyboard(cycle_id: int):
+    stars = [(_half_label(i), f"r:{cycle_id}:{i}") for i in range(1, 11)]
+    return [stars[:5], stars[5:], [("Überspringen", f"s:{cycle_id}")]]
+
+
+def delete_keyboard(cycle_id: int):
+    return [[("Löschen", f"d:{cycle_id}:y"), ("Behalten", f"d:{cycle_id}:n")]]
+
+
+def confirm_keyboard(cycle_id: int):
+    return [[("Ja, endgültig", f"c:{cycle_id}:y"), ("Abbrechen", f"c:{cycle_id}:n")]]
+
+
+def _ask_rating_text(ev) -> str:
+    return f"🎬 {_title(ev)} – gesehen.\nBewertung?"
+
+
+def _ask_delete_text(ev) -> str:
+    return f"{_title(ev)} · {_rating_text(ev.rating)}\nFilm löschen?"
+
+
+def _file_size_text(db, ev) -> str:
+    movie = db.get(Movie, ev.movie_id) if ev.movie_id else None
+    path = movie.movie_path if movie else None
+    try:
+        size = os.path.getsize(path) if path else None
+    except OSError:
+        size = None
+    if size is None:
+        return ""
+    return f"Die Datei ({size / 1024 ** 3:.1f} GB) wird entfernt.\n".replace(".", ",", 1)
+
+
+def _confirm_text(db, ev) -> str:
+    return (
+        f"Wirklich löschen?\n{_title(ev)}\n"
+        f"{_file_size_text(db, ev)}"
+        "Der Film kommt auf die Exclusion-Liste in Radarr."
+    )
+
+
+def _final_text(ev, line: str) -> str:
+    return f"{_title(ev)} · {_rating_text(ev.rating)}\n{line}"
+
+
+def parse_callback(data: str):
+    """``(action, cycle_id, arg)`` or ``None`` for anything we did not send."""
+    m = _CALLBACK_RE.match(data or "")
+    if not m:
+        return None
+    return m.group(1), int(m.group(2)), m.group(3)
+
+
+# --- sending the questions -------------------------------------------------
+
+def send_due_questions() -> int:
+    """Ask about cycles whose grace period is over. Returns how many were
+    sent. Called from the Housekeeper tick; a no-op without Telegram."""
+    if not telegram.configured():
+        return 0
+    chat = telegram.chat_id()
+    sent = 0
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            now = housekeeper._now()
+            due = list(
+                db.scalars(
+                    select(WatchEvent)
+                    .where(WatchEvent.state == "due")
+                    .order_by(WatchEvent.id)
+                    .limit(MAX_SENDS_PER_TICK)
+                )
+            )
+            for ev in due:
+                if ev.watched_at < now - MAX_ASK_AGE:
+                    ev.state = "cancelled"
+                    log_event(
+                        "housekeeper", "telegram",
+                        f"{ev.title}: zu lange her, keine Frage gestellt",
+                        status="warn",
+                        detail=f"Cycle {ev.id} älter als {MAX_ASK_AGE.days} Tage",
+                        tmdb_id=ev.tmdb_id, title=ev.title, db=db,
+                    )
+                    db.commit()
+                    continue
+                try:
+                    msg = telegram.send_message(
+                        chat, _ask_rating_text(ev), rating_keyboard(ev.id)
+                    )
+                except telegram.TelegramError as exc:
+                    housekeeper._warn_once("tg-send", "Telegram send failed: %s", exc)
+                    if exc.retry_after:
+                        break
+                    continue
+                ev.state = "asked_rating"
+                ev.tg_chat_id = chat
+                ev.tg_message_id = msg.get("message_id")
+                log_event(
+                    "housekeeper", "telegram",
+                    f"{ev.title}: Rating-Frage gesendet",
+                    detail=f"sendMessage → message_id {ev.tg_message_id} · Cycle {ev.id}",
+                    tmdb_id=ev.tmdb_id, title=ev.title, db=db,
+                )
+                db.commit()  # right away: a later failure must not re-send
+                sent += 1
+                time.sleep(1)  # stay well below Telegram's per-chat rate limit
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    return sent
+
+
+# --- handling button taps --------------------------------------------------
+
+def _log(db, ev, text, detail, status="ok", source="telegram"):
+    log_event(
+        "housekeeper", source, text, status=status, detail=detail,
+        tmdb_id=ev.tmdb_id, title=ev.title, db=db,
+    )
+
+
+def _apply(db, ev, action: str, arg):
+    """Apply one tap to ``ev`` (caller commits). Returns ``None`` when the tap
+    is not valid in the current state, else a :class:`Reply`."""
+    cid = ev.id
+
+    if action in ("r", "s") and ev.state == "asked_rating":
+        if action == "r":
+            if arg is None or not arg.isdigit() or not 1 <= int(arg) <= 10:
+                return None
+            ev.rating = int(arg)
+            ev.lb_status = "pending"
+            _log(db, ev, f"{ev.title}: du hast {_rating_text(ev.rating)} gewählt",
+                 f"callback r:{cid}:{ev.rating}")
+        else:
+            ev.rating = None
+            ev.lb_status = "skipped"
+            _log(db, ev, f"{ev.title}: Bewertung übersprungen", f"callback s:{cid}")
+        ev.state = "asked_delete"
+        return Reply(_ask_delete_text(ev), delete_keyboard(cid), _rating_text(ev.rating))
+
+    if action == "d" and ev.state == "asked_delete" and arg in ("y", "n"):
+        if arg == "n":
+            ev.state = "kept"
+            _log(db, ev, f"{ev.title}: „Löschen?“ beantwortet mit Behalten",
+                 f"callback d:{cid}:n")
+            return Reply(_final_text(ev, "✅ Behalten."), [], "Behalten")
+        ev.state = "confirm_delete"
+        _log(db, ev, f"{ev.title}: Löschen angefragt, Bestätigung folgt",
+             f"callback d:{cid}:y")
+        return Reply(_confirm_text(db, ev), confirm_keyboard(cid), "Bitte bestätigen")
+
+    if action == "c" and ev.state == "confirm_delete" and arg in ("y", "n"):
+        if arg == "n":
+            ev.state = "asked_delete"
+            _log(db, ev, f"{ev.title}: Löschen abgebrochen", f"callback c:{cid}:n")
+            return Reply(_ask_delete_text(ev), delete_keyboard(cid), "Abgebrochen")
+        ev.state = "deleting"
+        _log(db, ev, f"{ev.title}: Löschen bestätigt, wird ausgeführt",
+             f"callback c:{cid}:y")
+        return Reply(_final_text(ev, "🗑 Wird gelöscht …"), [], "Wird gelöscht", delete=True)
+
+    return None
+
+
+def handle_callback(cb: dict) -> None:
+    cb_id = cb.get("id")
+    msg = cb.get("message") or {}
+    chat = str((msg.get("chat") or {}).get("id", ""))
+    if not telegram.configured() or chat != telegram.chat_id():
+        housekeeper._warn_once("tg-foreign", "Telegram: ignored a button tap from another chat")
+        return
+
+    parsed = parse_callback(cb.get("data"))
+    if parsed is None:
+        _answer(cb_id, "Unbekannte Aktion")
+        return
+    action, cycle_id, arg = parsed
+
+    outcome = None
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            ev = db.get(WatchEvent, cycle_id)
+            if ev is not None and ev.tg_message_id == msg.get("message_id"):
+                outcome = _apply(db, ev, action, arg)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    # Network calls happen outside the lock, after the state is committed.
+    if outcome is None:
+        _answer(cb_id, "Bereits erledigt")
+        return
+    _answer(cb_id, outcome.toast)
+    _edit(chat, msg.get("message_id"), outcome.text, outcome.keyboard)
+    if outcome.delete:
+        _run_delete(cycle_id, chat, msg.get("message_id"))
+
+
+def _edit(chat, message_id, text, keyboard) -> None:
+    try:
+        telegram.edit_message(chat, message_id, text, keyboard)
+    except telegram.TelegramError as exc:
+        logger.warning("Telegram: could not update message: %s", exc)
+
+
+def _answer(cb_id, text) -> None:
+    try:
+        telegram.answer_callback(cb_id, text)
+    except telegram.TelegramError as exc:
+        logger.warning("Telegram: could not answer callback: %s", exc)
+
+
+def handle_update(update: dict) -> None:
+    cb = update.get("callback_query")
+    if cb:
+        handle_callback(cb)
+
+
+# --- deleting --------------------------------------------------------------
+
+def _execute_delete(snap: dict) -> dict:
+    """Do the delete in Radarr, then tell Jellyfin. No database access.
+
+    Returns ``{"status": "deleted" | "gone" | "error", ...}``; ``detail``
+    describes the Radarr call for the logbook.
+    """
+    try:
+        if not radarr.radarr_configured():
+            return {"status": "error", "error": "Radarr ist nicht konfiguriert"}
+        arr_id = snap["arr_id"]
+        tmdb = snap["tmdb_id"]
+        if arr_id:
+            movie = radarr.get_movie(arr_id)
+            if movie is None:
+                return {"status": "gone", "arr_id": arr_id}
+            if tmdb and movie.get("tmdbId") != tmdb:
+                return {"status": "error",
+                        "error": "Die Radarr-ID gehört zu einem anderen Film, nichts gelöscht"}
+        else:
+            found = radarr.find_by_tmdb(tmdb) if tmdb else []
+            if not found:
+                return {"status": "gone", "arr_id": None}
+            if len(found) > 1:
+                return {"status": "error",
+                        "error": "Mehrere Filme mit dieser TMDB-ID in Radarr, nichts gelöscht"}
+            arr_id = found[0]["id"]
+        radarr.delete_movie(arr_id)
+    except Exception as exc:  # noqa: BLE001 - reported to the user, state stays retryable
+        return {"status": "error", "error": str(exc)[:200] or type(exc).__name__}
+
+    # The parameter name for the exclusion differs between Radarr versions, so
+    # do not trust it blindly: look the movie up on the exclusion list.
+    try:
+        on_list = (tmdb in radarr.exclusion_tmdb_ids()) if tmdb else None
+    except Exception:  # noqa: BLE001 - unknown, not an error
+        on_list = None
+
+    jf_ok = jellyfin.notify_media_deleted(snap.get("jellyfin_path"))
+    return {
+        "status": "deleted", "arr_id": arr_id, "jellyfin": jf_ok, "exclusion": on_list,
+        "detail": f"DELETE /movie/{arr_id}?deleteFiles=true&addImportExclusion=true → 200"
+                  + {True: " · Exclusion bestätigt", False: " · NICHT auf der Exclusion-Liste",
+                     None: ""}[on_list],
+    }
+
+
+def _deleted_text(ev, gone: bool, exclusion=None) -> str:
+    line = ("Der Film war in Radarr schon nicht mehr vorhanden."
+            if gone else "🗑 Gelöscht (Radarr, Exclusion-Liste).")
+    if exclusion is False:
+        line = ("🗑 Gelöscht (Radarr).\n⚠️ Nicht auf der Exclusion-Liste gefunden, "
+                "bitte in Radarr prüfen.")
+    if ev.rating is not None and ev.lb_status == "pending":
+        line += "\nLetterboxd: Bewertung ist vorgemerkt."
+    return _final_text(ev, line)
+
+
+def _finish_delete(db, ev, result: dict):
+    """Record the outcome of a delete (caller commits). Returns the message
+    ``(text, keyboard)``."""
+    status = result["status"]
+    if status in ("deleted", "gone"):
+        ev.state = "deleted"
+        if status == "deleted":
+            _log(db, ev, f"{ev.title} aus Radarr gelöscht", result["detail"], source="radarr",
+                 status="warn" if result["exclusion"] is False else "ok")
+            log_event(
+                "housekeeper", "jellyfin",
+                f"{ev.title}: Jellyfin-Bibliothek aktualisiert"
+                if result["jellyfin"] else f"{ev.title}: Jellyfin nicht erreichbar",
+                status="ok" if result["jellyfin"] else "warn",
+                detail="POST /Library/Media/Updated · UpdateType=Deleted",
+                tmdb_id=ev.tmdb_id, title=ev.title, db=db,
+            )
+        else:
+            _log(db, ev, f"{ev.title}: in Radarr schon nicht mehr vorhanden",
+                 "nichts zu löschen", status="warn", source="radarr")
+        return _deleted_text(ev, gone=status == "gone",
+                             exclusion=result.get("exclusion")), []
+    ev.state = "confirm_delete"
+    log_event(
+        "housekeeper", "radarr", f"{ev.title}: Löschen fehlgeschlagen",
+        status="err", detail=result["error"],
+        tmdb_id=ev.tmdb_id, title=ev.title, db=db,
+    )
+    text = (f"{_title(ev)}\n⚠️ Löschen fehlgeschlagen: {result['error']}\n"
+            "Bitte in Radarr prüfen und erneut bestätigen.")
+    return text, confirm_keyboard(ev.id)
+
+
+def _run_delete(cycle_id: int, chat, message_id) -> None:
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            ev = db.get(WatchEvent, cycle_id)
+            if ev is None or ev.state != "deleting":
+                return
+            snap = {"arr_id": ev.arr_id, "tmdb_id": ev.tmdb_id,
+                    "jellyfin_path": ev.jellyfin_path}
+        finally:
+            db.close()
+
+    result = _execute_delete(snap)   # network, deliberately outside the lock
+
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            ev = db.get(WatchEvent, cycle_id)
+            text, keyboard = _finish_delete(db, ev, result)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    _edit(chat, message_id, text, keyboard)
+
+
+def recover_stuck_deletes() -> int:
+    """Resolve cycles left in ``deleting`` (e.g. the container restarted
+    mid-delete): if Radarr no longer has the movie it was deleted, otherwise
+    the user may confirm again. Returns how many were resolved."""
+    if not radarr.radarr_configured():
+        return 0
+    resolved = 0
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            cutoff = housekeeper._now() - STUCK_DELETE_AFTER
+            stuck = list(db.scalars(select(WatchEvent).where(
+                WatchEvent.state == "deleting", WatchEvent.updated_at < cutoff)))
+            for ev in stuck:
+                try:
+                    movie = radarr.get_movie(ev.arr_id) if ev.arr_id else None
+                except Exception as exc:  # noqa: BLE001 - try again next tick
+                    housekeeper._warn_once("tg-recover", "Delete recovery: Radarr check failed: %s", exc)
+                    continue
+                if movie is None:
+                    ev.state = "deleted"
+                    _log(db, ev, f"{ev.title}: Löschen war unterbrochen, Film ist in Radarr weg",
+                         f"Cycle {ev.id} → deleted", status="warn", source="radarr")
+                else:
+                    ev.state = "confirm_delete"
+                    _log(db, ev, f"{ev.title}: Löschen war unterbrochen, Film ist noch in Radarr",
+                         f"Cycle {ev.id} → confirm_delete", status="warn", source="radarr")
+                resolved += 1
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    return resolved
+
+
+# --- long polling ----------------------------------------------------------
+
+_OFFSET_KEY = "tg_update_offset"
+
+
+def _load_offset() -> int:
+    db = SessionLocal()
+    try:
+        row = db.get(Meta, _OFFSET_KEY)
+        return int(row.value) if row and row.value else 0
+    except ValueError:
+        return 0
+    finally:
+        db.close()
+
+
+def _save_offset(offset: int) -> None:
+    db = SessionLocal()
+    try:
+        row = db.get(Meta, _OFFSET_KEY)
+        if row is None:
+            db.add(Meta(key=_OFFSET_KEY, value=str(offset)))
+        else:
+            row.value = str(offset)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _poll_loop() -> None:
+    if not telegram.configured():
+        logger.info("Telegram inactive: needs TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
+        return
+    logger.info("Telegram polling started")
+    offset = _load_offset()
+    while True:
+        try:
+            updates = telegram.get_updates(offset)
+        except telegram.TelegramError as exc:
+            hint = " (another getUpdates client or a webhook uses this bot)" if exc.code == 409 else ""
+            housekeeper._warn_once("tg-poll", "Telegram getUpdates failed: %s%s", exc, hint)
+            time.sleep(min(60, exc.retry_after or 10))
+            continue
+        for update in updates:
+            offset = max(offset, update["update_id"] + 1)
+            try:
+                handle_update(update)
+            except Exception as exc:  # noqa: BLE001 - keep polling
+                logger.warning("Telegram update failed: %s", exc)
+        if updates:
+            try:
+                _save_offset(offset)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Could not save Telegram offset: %s", exc)
+
+
+def start() -> None:
+    threading.Thread(target=_poll_loop, name="telegram-poller", daemon=True).start()

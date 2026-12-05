@@ -26,9 +26,9 @@ from fastapi.templating import Jinja2Templates
 
 from datetime import datetime
 
-from . import download, radarr, sonarr
+from . import download, eventlog, hkapi, housekeeper, jellyfin, radarr, sonarr, tgflow
 from .database import Base, SessionLocal, engine
-from .models import Meta, Movie
+from .models import Meta, Movie, WatchEvent
 from .trailer import configured_language, language_candidates, process_movie
 
 # uvicorn only configures its own loggers, not the root logger, so our
@@ -118,6 +118,16 @@ def _ensure_schema():
             )
             logger.info("Added movies.trailer_size column")
 
+        # Housekeeper: Jellyfin watch state per movie.
+        for column, ddl in (
+            ("jf_item_id", "TEXT"),
+            ("jf_played", "BOOLEAN"),
+            ("jf_last_played", "DATETIME"),
+        ):
+            if column not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE movies ADD COLUMN {column} {ddl}")
+                logger.info("Added movies.%s column", column)
+
         # search -> download vocabulary: old statuses become downloaded /
         # error, and any job left mid-run goes back to pending.
         conn.exec_driver_sql(
@@ -136,7 +146,7 @@ def _ensure_schema():
 
 _ensure_schema()
 
-ROOT_PATH = os.environ.get("ROOT_PATH", "/trailer").rstrip("/")
+ROOT_PATH = os.environ.get("ROOT_PATH", "/buddharr").rstrip("/")
 API_KEY = os.environ.get("API_KEY", "").strip()
 LOGIN_USERNAME = os.environ.get("WEBUI_USERNAME", "").strip()
 LOGIN_PASSWORD = os.environ.get("WEBUI_PASSWORD", "")
@@ -147,7 +157,7 @@ LOGIN_ENABLED = bool(LOGIN_USERNAME or LOGIN_PASSWORD)
 SESSION_SECRET = (
     os.environ.get("SESSION_SECRET", "").strip() or secrets.token_hex(32)
 )
-SESSION_COOKIE = "tb_session"
+SESSION_COOKIE = "buddharr_session"
 SESSION_TTL = 30 * 24 * 3600  # 30 days
 
 # Periodically pull the movie list from Radarr (a safety net on top of the
@@ -158,7 +168,7 @@ except ValueError:
     SYNC_INTERVAL_HOURS = 24.0
 
 app = FastAPI(
-    title="TrailerBuddharr",
+    title="Buddharr",
     root_path=ROOT_PATH,
 )
 
@@ -437,7 +447,7 @@ def stats(request: Request):
     ) or 0
 
     result = {
-        "service": "TrailerBuddharr",
+        "service": "Buddharr",
         "language": os.environ.get("TRAILER_LANGUAGE", "en-US"),
         "total_movies": total,
         "movies": movies,
@@ -465,7 +475,7 @@ def status():
     db.close()
 
     return {
-        "service": "TrailerBuddharr",
+        "service": "Buddharr",
         "status": "running",
         "job_running": _job["running"] or downloading > 0,
         "language": os.environ.get("TRAILER_LANGUAGE", "en-US"),
@@ -794,18 +804,129 @@ def _apply_sync_series(db, remote_series, remote_ids) -> dict:
     }
 
 
+def _webhook_key_ok(apikey, request: Request) -> bool:
+    """Webhooks accept the API key as the last path segment or in the
+    ``X-API-Key`` header (open when no API key is configured)."""
+    if not API_KEY:
+        return True
+    supplied = apikey or request.headers.get("X-API-Key", "")
+    return bool(supplied) and secrets.compare_digest(supplied, API_KEY)
+
+
+def _norm_guid(value) -> str:
+    return str(value or "").replace("-", "").strip().lower()
+
+
+@app.post("/webhook/jellyfin")
+@app.post("/webhook/jellyfin/{apikey}")
+async def jellyfin_webhook(request: Request, apikey: Optional[str] = None):
+    """Optional trigger from Jellyfin's Webhook plugin (event "User Data
+    Saved"): checks that one item's play state right away instead of waiting
+    for the next poll. Send a generic-destination JSON template containing at
+    least ``ItemId`` and ``UserId``, e.g.
+    ``{"ItemId": "{{ItemId}}", "UserId": "{{UserId}}"}``.
+    """
+    if not _webhook_key_ok(apikey, request):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Body must be JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Body must be a JSON object")
+
+    fields = {str(k).replace("_", "").lower(): v for k, v in payload.items()}
+    item_id = fields.get("itemid")
+    user_id = fields.get("userid")
+    if not item_id:
+        return {"ignored": True, "reason": "no ItemId"}
+    if not housekeeper.configured():
+        return {"ignored": True, "reason": "housekeeper not configured"}
+
+    try:
+        mine = jellyfin.resolve_user_id()
+    except Exception as exc:  # noqa: BLE001 - never fail the plugin's request
+        logger.warning("Jellyfin webhook: could not resolve user: %s", exc)
+        mine = None
+    if user_id and mine and _norm_guid(user_id) != _norm_guid(mine):
+        return {"ignored": True, "reason": "other user"}
+
+    def _run():
+        try:
+            housekeeper.observe_item(str(item_id))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Jellyfin webhook: observe failed: %s", exc)
+
+    threading.Thread(target=_run, name="housekeeper-webhook", daemon=True).start()
+    return {"ok": True}
+
+
+app.include_router(hkapi.router)
+
+
+@app.get("/api/log")
+def api_log(source: Optional[str] = None, feature: Optional[str] = None,
+            limit: int = 200, before: Optional[int] = None):
+    """The shared logbook, newest first."""
+    db = SessionLocal()
+    try:
+        rows = eventlog.list_events(
+            db, source=source, feature=feature, limit=limit, before_id=before
+        )
+        return [
+            {
+                "id": r.id,
+                "ts": r.ts.isoformat() if r.ts else None,
+                "feature": r.feature,
+                "source": r.source,
+                "status": r.status,
+                "tmdb_id": r.tmdb_id,
+                "title": r.title,
+                "text": r.text,
+                "detail": r.detail,
+            }
+            for r in rows
+        ]
+    finally:
+        db.close()
+
+
+@app.get("/api/housekeeper/cycles")
+def api_housekeeper_cycles(limit: int = 100):
+    """Recent Housekeeper cycles (newest first), for checking detection."""
+    db = SessionLocal()
+    try:
+        rows = db.scalars(
+            select(WatchEvent).order_by(WatchEvent.id.desc())
+            .limit(max(1, min(limit, 500)))
+        )
+        return [
+            {
+                "id": r.id,
+                "tmdb_id": r.tmdb_id,
+                "title": r.title,
+                "year": r.year,
+                "state": r.state,
+                "watched_at": r.watched_at.isoformat() if r.watched_at else None,
+                "due_at": r.due_at.isoformat() if r.due_at else None,
+                "rating": r.rating,
+                "lb_status": r.lb_status,
+            }
+            for r in rows
+        ]
+    finally:
+        db.close()
+
+
+@app.post("/webhook")
 @app.post("/webhook/{apikey}")
-async def arr_webhook(apikey: str, request: Request):
-    # Radarr/Sonarr's Webhook Connect sends no custom headers reliably, so
-    # the API key is carried in the URL path: POST /webhook/<API_KEY>.
-    # Both use the same endpoint; the payload's "series" vs "movie" tells
-    # them apart.
-    if API_KEY:
-        if not secrets.compare_digest(apikey, API_KEY):
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid or missing API key",
-            )
+async def arr_webhook(request: Request, apikey: Optional[str] = None):
+    # The API key is the last path segment (POST /webhook/<API_KEY>) or the
+    # X-API-Key header (POST /webhook). Radarr and Sonarr use the same
+    # endpoint; the payload's "series" vs "movie" tells them apart.
+    if not _webhook_key_ok(apikey, request):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
     payload = await request.json()
 
@@ -1107,3 +1228,7 @@ def _sync_scheduler():
 threading.Thread(
     target=_sync_scheduler, name="arr-sync-scheduler", daemon=True
 ).start()
+
+# Housekeeper (Jellyfin watch detection); idles unless Jellyfin and a user are configured.
+housekeeper.start()
+tgflow.start()  # Telegram polling; idles unless TELEGRAM_BOT_TOKEN/CHAT_ID are set

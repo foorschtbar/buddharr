@@ -1,0 +1,276 @@
+"""Housekeeper tab API: movie list, Letterboxd transfer, delete.
+
+The transfer only *queues* ratings (``lb_status='pending'``); the sender in
+``lbsync`` works through them one per tick, which keeps the unofficial API
+well below its rate limit. Deleting reuses the Telegram flow's safe delete.
+"""
+import logging
+import os
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from sqlalchemy import func, select
+
+from . import housekeeper, letterboxd, radarr, tgflow
+from .database import SessionLocal
+from .eventlog import log_event
+from .models import Movie, WatchEvent
+
+logger = logging.getLogger("app.hkapi")
+router = APIRouter()
+
+MAX_DELETE = 25
+
+
+def jellyfin_web_url() -> str:
+    """Base URL a *browser* can open (``JELLYFIN_PUBLIC_URL``, else
+    ``JELLYFIN_URL``); the latter is often a container-internal address."""
+    return (os.environ.get("JELLYFIN_PUBLIC_URL", "").strip()
+            or os.environ.get("JELLYFIN_URL", "").strip()).rstrip("/")
+
+
+def _iso(dt):
+    return dt.isoformat() if dt else None
+
+
+class TransferRequest(BaseModel):
+    ids: list[int]
+    rating: int                      # half stars 1..10
+    date_mode: str = "jellyfin"      # jellyfin | today | custom
+    date: Optional[str] = None       # YYYY-MM-DD for custom
+    repeat: bool = False             # also log movies already sent (as rewatch)
+
+
+class IdsRequest(BaseModel):
+    ids: list[int]
+
+
+@router.get("/api/housekeeper/movies")
+def movies():
+    db = SessionLocal()
+    try:
+        rows = db.scalars(
+            select(Movie).where(Movie.kind == "movie").order_by(Movie.title)
+        ).all()
+        latest: dict[int, WatchEvent] = {}
+        sent: set[int] = set()
+        for ev in db.scalars(select(WatchEvent).order_by(WatchEvent.id)):
+            if ev.tmdb_id is None:
+                continue
+            latest[ev.tmdb_id] = ev
+            if ev.lb_status == "sent":
+                sent.add(ev.tmdb_id)
+        out = []
+        for m in rows:
+            ev = latest.get(m.tmdb_id)
+            out.append({
+                "id": m.id, "title": m.title, "year": m.year, "tmdb_id": m.tmdb_id,
+                "jf_item_id": m.jf_item_id,
+                "known": m.jf_played is not None,
+                "played": bool(m.jf_played),
+                "last_played": _iso(m.jf_last_played),
+                "imported": _iso(m.radarr_file_added),
+                "cycle": None if ev is None else {
+                    "state": ev.state, "rating": ev.rating,
+                    "lb_status": ev.lb_status, "lb_error": ev.lb_error,
+                    "watched_at": _iso(ev.watched_at),
+                },
+                "lb_sent": m.tmdb_id in sent,
+            })
+        return {
+            "movies": out,
+            "jellyfin_url": jellyfin_web_url(),
+            "radarr": radarr.radarr_configured(),
+            "letterboxd": letterboxd.configured(),
+            "housekeeper": housekeeper.configured(),
+        }
+    finally:
+        db.close()
+
+
+@router.get("/api/housekeeper/queue")
+def queue():
+    """Letterboxd queue state, for the progress line."""
+    db = SessionLocal()
+    try:
+        counts = dict(db.execute(
+            select(WatchEvent.lb_status, func.count(WatchEvent.id))
+            .group_by(WatchEvent.lb_status)
+        ).all())
+        return {
+            "pending": counts.get("pending", 0),
+            "sent": counts.get("sent", 0),
+            "failed": counts.get("failed", 0),
+            "paused_for": int(letterboxd.blocked_for()),
+            "configured": letterboxd.configured(),
+        }
+    finally:
+        db.close()
+
+
+def _parse_day(text: str) -> datetime:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").replace(hour=12)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Ungültiges Datum (JJJJ-MM-TT)")
+
+
+@router.post("/api/housekeeper/transfer")
+def transfer(req: TransferRequest):
+    if not 1 <= req.rating <= 10:
+        raise HTTPException(status_code=400, detail="Bewertung muss 0,5 bis 5 Sterne sein")
+    if req.date_mode not in ("jellyfin", "today", "custom"):
+        raise HTTPException(status_code=400, detail="Unbekannter Datumsmodus")
+    if not letterboxd.configured():
+        raise HTTPException(status_code=400, detail="Letterboxd ist nicht konfiguriert")
+    custom = _parse_day(req.date) if req.date_mode == "custom" else None
+    if custom and custom > datetime.utcnow():
+        raise HTTPException(status_code=400, detail="Das Datum liegt in der Zukunft")
+
+    queued, skipped = 0, []
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            now = datetime.utcnow()
+            for movie_id in dict.fromkeys(req.ids):
+                m = db.get(Movie, movie_id)
+                if m is None or m.kind != "movie":
+                    skipped.append({"id": movie_id, "reason": "nicht gefunden"})
+                    continue
+                if not m.tmdb_id:
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "keine TMDB-ID"})
+                    continue
+                busy = db.scalar(select(WatchEvent.id).where(
+                    WatchEvent.tmdb_id == m.tmdb_id, WatchEvent.lb_status == "pending"))
+                if busy:
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "bereits in der Warteschlange"})
+                    continue
+                done = db.scalar(select(WatchEvent.id).where(
+                    WatchEvent.tmdb_id == m.tmdb_id, WatchEvent.lb_status == "sent"))
+                if done and not req.repeat:
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "schon übertragen"})
+                    continue
+                if req.date_mode == "custom":
+                    day = custom
+                elif req.date_mode == "jellyfin" and m.jf_last_played:
+                    day = m.jf_last_played
+                elif req.date_mode == "jellyfin":
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "kein Jellyfin-Datum"})
+                    continue
+                else:
+                    day = now
+                db.add(WatchEvent(
+                    movie_id=m.id, arr_id=m.arr_id, tmdb_id=m.tmdb_id,
+                    title=m.title, year=m.year, jellyfin_item_id=m.jf_item_id,
+                    watched_at=day, due_at=now, jf_last_played=m.jf_last_played,
+                    state="imported", rating=req.rating, lb_status="pending",
+                ))
+                log_event(
+                    "housekeeper", "letterboxd",
+                    f"{m.title}: manuell zur Übertragung vorgemerkt",
+                    detail=f"UI · {req.rating / 2:g} ★ · Datum {day:%Y-%m-%d} ({req.date_mode})",
+                    tmdb_id=m.tmdb_id, title=m.title, db=db,
+                )
+                queued += 1
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    return {"queued": queued, "skipped": skipped}
+
+
+@router.post("/api/housekeeper/retry-failed")
+def retry_failed():
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            rows = db.scalars(select(WatchEvent).where(WatchEvent.lb_status == "failed")).all()
+            for ev in rows:
+                ev.lb_status, ev.lb_attempts, ev.lb_next_try, ev.lb_error = "pending", 0, None, None
+            if rows:
+                log_event("housekeeper", "letterboxd",
+                          f"{len(rows)} fehlgeschlagene Übertragung(en) erneut vorgemerkt",
+                          detail="UI · retry-failed", db=db)
+            db.commit()
+            return {"requeued": len(rows)}
+        finally:
+            db.close()
+
+
+@router.post("/api/housekeeper/delete")
+def delete(req: IdsRequest):
+    """Delete movies in Radarr (files + import exclusion), like the Telegram
+    flow does after its confirmation. The UI asks for confirmation first."""
+    ids = list(dict.fromkeys(req.ids))
+    if not ids:
+        raise HTTPException(status_code=400, detail="Nichts ausgewählt")
+    if len(ids) > MAX_DELETE:
+        raise HTTPException(status_code=400, detail=f"Höchstens {MAX_DELETE} Filme auf einmal")
+    if not radarr.radarr_configured():
+        raise HTTPException(status_code=400, detail="Radarr ist nicht konfiguriert")
+
+    results = []
+    for movie_id in ids:
+        with housekeeper._lock:
+            db = SessionLocal()
+            try:
+                m = db.get(Movie, movie_id)
+                if m is None or m.kind != "movie":
+                    results.append({"id": movie_id, "status": "error", "error": "nicht gefunden"})
+                    continue
+                if db.scalar(select(WatchEvent.id).where(
+                        WatchEvent.tmdb_id == m.tmdb_id, WatchEvent.state == "deleting")):
+                    results.append({"id": movie_id, "title": m.title, "status": "error",
+                                    "error": "wird gerade über Telegram gelöscht"})
+                    continue
+                snap = {"arr_id": m.arr_id, "tmdb_id": m.tmdb_id,
+                        "jellyfin_path": m.movie_path}
+                title, tmdb = m.title, m.tmdb_id
+            finally:
+                db.close()
+
+        result = tgflow._execute_delete(snap)   # network, outside the lock
+
+        with housekeeper._lock:
+            db = SessionLocal()
+            try:
+                if result["status"] in ("deleted", "gone"):
+                    # A still-open Telegram question for this movie is moot now.
+                    for ev in db.scalars(select(WatchEvent).where(
+                            WatchEvent.tmdb_id == tmdb,
+                            WatchEvent.state.in_(housekeeper.OPEN_STATES))):
+                        ev.state = "deleted"
+                    row = db.get(Movie, movie_id)
+                    if row is not None:
+                        db.delete(row)
+                    if result["status"] == "deleted":
+                        log_event(
+                            "housekeeper", "radarr", f"{title} aus Radarr gelöscht (UI)",
+                            status="warn" if result["exclusion"] is False else "ok",
+                            detail=result["detail"], tmdb_id=tmdb, title=title, db=db)
+                        log_event(
+                            "housekeeper", "jellyfin",
+                            f"{title}: Jellyfin-Bibliothek aktualisiert" if result["jellyfin"]
+                            else f"{title}: Jellyfin nicht erreichbar",
+                            status="ok" if result["jellyfin"] else "warn",
+                            detail="POST /Library/Media/Updated · UpdateType=Deleted",
+                            tmdb_id=tmdb, title=title, db=db)
+                    else:
+                        log_event("housekeeper", "radarr",
+                                  f"{title}: in Radarr schon nicht mehr vorhanden (UI)",
+                                  status="warn", detail="nichts zu löschen",
+                                  tmdb_id=tmdb, title=title, db=db)
+                else:
+                    log_event("housekeeper", "radarr", f"{title}: Löschen fehlgeschlagen (UI)",
+                              status="err", detail=result["error"],
+                              tmdb_id=tmdb, title=title, db=db)
+                db.commit()
+            finally:
+                db.close()
+        results.append({"id": movie_id, "title": title, "status": result["status"],
+                        "error": result.get("error"), "exclusion": result.get("exclusion")})
+    return {"results": results}

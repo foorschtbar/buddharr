@@ -9,6 +9,7 @@ import requests
 from sqlalchemy.orm import Session
 
 from . import download, jellyfin
+from .eventlog import log_event
 from .models import Movie
 
 logger = logging.getLogger("app.trailer")
@@ -205,6 +206,10 @@ def _mark_downloaded(db: Session, movie: Movie, path):
         ", official" if movie.official else "", movie.trailer_source,
     )
     db.commit()
+    log_event("trailer", "trailer", f"{movie.title}: Trailer geladen",
+              detail=f"{movie.youtube_id} · {movie.language or '?'}"
+                     f"{' · offiziell' if movie.official else ''} · {movie.trailer_source}",
+              tmdb_id=movie.tmdb_id, title=movie.title)
     jellyfin.refresh_item(
         tmdb_id=movie.tmdb_id, path=movie.movie_path, kind=movie.kind
     )
@@ -263,6 +268,8 @@ def process_movie(db: Session, movie: Movie):
                 )
                 movie.status = "not_found"
                 db.commit()
+                log_event("trailer", "trailer", f"{movie.title}: kein Trailer gefunden",
+                          status="warn", tmdb_id=movie.tmdb_id, title=movie.title)
                 return False
             _apply_candidate(movie, candidates[0])
             movie.trailer_file = None
@@ -277,6 +284,9 @@ def process_movie(db: Session, movie: Movie):
                 movie.title, movie.download_error,
             )
             db.commit()
+            log_event("trailer", "trailer", f"{movie.title}: Trailer nicht geladen",
+                      status="err", detail=movie.download_error,
+                      tmdb_id=movie.tmdb_id, title=movie.title)
             return False
 
         attempted = 0
@@ -343,6 +353,12 @@ def process_movie(db: Session, movie: Movie):
                 "No trailer for %r (tmdb=%s)", movie.title, movie.tmdb_id
             )
         db.commit()
+        log_event("trailer", "trailer",
+                  f"{movie.title}: Trailer nicht geladen" if attempted
+                  else f"{movie.title}: kein Trailer gefunden",
+                  status="err" if attempted else "warn",
+                  detail=movie.download_error if attempted else None,
+                  tmdb_id=movie.tmdb_id, title=movie.title)
         return False
 
     except Exception as exc:
@@ -354,4 +370,7 @@ def process_movie(db: Session, movie: Movie):
         movie.error = str(exc)
         movie.last_search = datetime.utcnow()
         db.commit()
+        log_event("trailer", "trailer", f"{movie.title}: Fehler bei der Trailersuche",
+                  status="err", detail=str(exc)[:200],
+                  tmdb_id=movie.tmdb_id, title=movie.title)
         return False

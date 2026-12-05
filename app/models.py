@@ -54,6 +54,12 @@ class Movie(Base):
     last_search = Column(DateTime, nullable=True)
     error = Column(Text, nullable=True)
 
+    # Jellyfin watch state for the configured user (maintained by the
+    # Housekeeper poller; NULL = never seen / feature off).
+    jf_item_id = Column(String, nullable=True)
+    jf_played = Column(Boolean, nullable=True)
+    jf_last_played = Column(DateTime, nullable=True)
+
     # When the *arr imported it (movieFile.dateAdded / series.added) and
     # the release date (digitalRelease / physicalRelease / firstAired).
     radarr_file_added = Column(DateTime, nullable=True, index=True)
@@ -74,3 +80,79 @@ class Meta(Base):
 
     key = Column(String, primary_key=True)
     value = Column(Text, nullable=True)
+
+
+class WatchEvent(Base):
+    """One Housekeeper cycle: a movie was marked watched in Jellyfin.
+
+    It is deliberately a copy of the movie's identity (no foreign key to
+    ``movies``): Radarr's MovieDelete webhook removes the ``movies`` row,
+    but a rating still waiting for a Letterboxd retry must survive that.
+
+    ``state``: grace -> due -> asked_rating -> asked_delete ->
+    confirm_delete -> kept | deleted, or cancelled (reset to unwatched
+    during the grace period).
+    """
+
+    __tablename__ = "watch_events"
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        nullable=False,
+    )
+
+    movie_id = Column(Integer, nullable=True)
+    arr_id = Column(Integer, nullable=True)
+    tmdb_id = Column(Integer, nullable=True, index=True)
+    title = Column(String, nullable=False)
+    year = Column(Integer, nullable=True)
+    jellyfin_item_id = Column(String, nullable=True)
+    jellyfin_path = Column(Text, nullable=True)
+
+    # When the watched state was noticed (the diary date for Letterboxd)
+    # and when the grace period ends.
+    watched_at = Column(DateTime, nullable=False)
+    due_at = Column(DateTime, nullable=False)
+    jf_last_played = Column(DateTime, nullable=True)
+
+    state = Column(String, nullable=False, default="grace", index=True)
+    # Half stars: 1..10 (0.5..5.0). NULL = skipped / not rated yet.
+    rating = Column(Integer, nullable=True)
+
+    tg_chat_id = Column(String, nullable=True)
+    tg_message_id = Column(Integer, nullable=True)
+
+    # none | pending | sent | failed | skipped
+    lb_status = Column(String, nullable=False, default="none")
+    lb_attempts = Column(Integer, nullable=False, default=0)
+    lb_next_try = Column(DateTime, nullable=True)
+    lb_error = Column(Text, nullable=True)
+    lb_film_id = Column(String, nullable=True)
+    lb_rewatch = Column(Boolean, nullable=True)
+
+
+class EventLog(Base):
+    """Shared logbook for the Trailer and Housekeeper features.
+
+    ``detail`` is a technical one-liner (e.g. ``POST /log-entries -> 429``).
+    It must never contain tokens, passwords or API keys.
+    """
+
+    __tablename__ = "event_log"
+
+    id = Column(Integer, primary_key=True)
+    ts = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    # trailer | housekeeper
+    feature = Column(String, nullable=False, index=True)
+    # letterboxd | telegram | jellyfin | radarr | trailer
+    source = Column(String, nullable=False, index=True)
+    # ok | warn | err
+    status = Column(String, nullable=False, default="ok")
+    tmdb_id = Column(Integer, nullable=True)
+    title = Column(String, nullable=True)
+    text = Column(Text, nullable=False)
+    detail = Column(Text, nullable=True)

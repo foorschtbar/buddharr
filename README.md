@@ -1,18 +1,37 @@
-# TrailerBuddharr — Automated trailer enlightenment
+<p align="center"><img src=".github/buddharr.png" alt="Buddharr" width="420"></p>
 
-![TrailerBuddharr](.github/trailerbuddharr.png)
+# Buddharr — Automated media enlightenment
 
-TrailerBuddharr is a Radarr **and Sonarr** companion that finds a
-language-specific YouTube trailer for each movie or series via TMDB,
-downloads it next to the film (`<movie>-trailer.mkv`) or into the series
-root folder (`<Series Title>-trailer.mkv`), and refreshes Jellyfin so it
-plays. It is driven by Radarr/Sonarr webhooks or an on-demand library
-sync, tracks state in SQLite, and comes with a small web UI.
+*Formerly known as TrailerBuddharr.*
 
-![TrailerBuddharr web UI](.github/screenshot.png)
+Buddharr is a companion for Radarr, Sonarr and Jellyfin with two features:
+
+**Housekeeper** cleans up after you. When you finish a movie in Jellyfin, a
+Telegram bot asks for a star rating (logged to your Letterboxd diary) and
+whether the movie should be deleted. A confirmed delete removes it from
+Radarr, with its files and an import exclusion, and tells Jellyfin. See
+[Housekeeper](#housekeeper).
+
+![Buddharr Housekeeper](.github/screenshot-housekeeper.png)
+
+**Trailer** finds a language-specific YouTube trailer for each movie or
+series via TMDB, downloads it next to the film (`<movie>-trailer.mkv`) or
+into the series root folder (`<Series Title>-trailer.mkv`), and refreshes
+Jellyfin so it plays. It is driven by Radarr/Sonarr webhooks or an
+on-demand library sync.
+
+![Buddharr Trailer](.github/screenshot-trailer.png)
+
+Both run in one container with a small web UI (tabs *Housekeeper*,
+*Trailer* and a shared *Logbuch*) and keep their state in SQLite.
 
 ## Features
 
+- **Housekeeper:** watched in Jellyfin → Telegram asks for a rating and
+  whether to delete → rating goes to Letterboxd, delete goes to Radarr
+  (files + import exclusion) → Jellyfin is told
+- Web UI with three tabs: **Housekeeper**, **Trailer** and a shared
+  **Logbuch** (logbook) of everything that happened
 - Radarr webhook (import, movie delete, file delete)
 - Sonarr webhook (episode import, series delete) — one series-level trailer
 - Automatic trailer download on import
@@ -50,20 +69,20 @@ sync, tracks state in SQLite, and comes with a small web UI.
 
    `TMDB_TOKEN=...`
 
-3. Add the `trailerbuddharr` service from `docker-compose.example.yml`
+3. Add the `buddharr` service from `docker-compose.example.yml`
    to your existing compose file. Adapt the external network/volume names
    if necessary. It pulls the prebuilt multi-arch image
-   `ghcr.io/foorschtbar/trailerbuddharr:latest` (linux/amd64 + linux/arm64) —
+   `ghcr.io/foorschtbar/buddharr:latest` (linux/amd64 + linux/arm64) —
    to build locally instead, drop the `image:` line and add
-   `build: ./trailerbuddharr`.
+   `build: ./buddharr`.
 4. Start:
 
-   `docker compose pull trailerbuddharr`
-   `docker compose up -d trailerbuddharr`
+   `docker compose pull buddharr`
+   `docker compose up -d buddharr`
 
 5. Check:
 
-   `docker logs trailerbuddharr`
+   `docker logs buddharr`
    `curl http://localhost:8080/health` (from a suitable network context)
 
 ## Radarr
@@ -72,7 +91,7 @@ In Radarr:
 
 Settings -> Connect -> + -> Webhook
 
-- **URL:** `http://trailerbuddharr:8080/webhook/YOUR_TRAILERBUDDHARR_API_KEY`
+- **URL:** `http://buddharr:8080/webhook/YOUR_BUDDHARR_API_KEY`
   (the API key is the last path segment)
 - **Method:** `POST`
 - **Triggers:** enable **On Import** (labelled "On File Import" /
@@ -87,14 +106,14 @@ Handled events (Radarr sends `eventType` at the top level of the JSON):
 | `eventType`       | Effect |
 |-------------------|--------|
 | `Download`        | Import/upgrade — adds or updates the movie, then downloads its trailer. Payload carries `movie` (`id`, `tmdbId`, `title`, `year`), optional `remoteMovie` (`tmdbId` fallback) and `movieFile.path` (absolute path as Radarr sees it). |
-| `MovieDelete`     | Movie removed from Radarr — deletes it from TrailerBuddharr. |
+| `MovieDelete`     | Movie removed from Radarr — deletes it from Buddharr. |
 | `MovieFileDelete` | File removed but movie kept — resets the movie to `pending` and forgets the previous trailer result. |
 | `Test`            | Replies `200 {"ok": true}`. |
 | everything else (`Grab`, `Rename`, `MovieAdded`, `Health`, …) | `200 {"ignored": true}`. |
 
 ## Radarr API sync
 
-The webhook only covers movies imported *after* TrailerBuddharr is running.
+The webhook only covers movies imported *after* Buddharr is running.
 To backfill everything already in Radarr, configure the Radarr API:
 
 ```env
@@ -122,7 +141,7 @@ the list only; it does not download trailers.
 ## Sonarr
 
 Sonarr (TV series) works the same way as Radarr, sharing the same webhook
-URL, API key and TMDB language settings. TrailerBuddharr downloads **one
+URL, API key and TMDB language settings. Buddharr downloads **one
 series-level trailer** and writes it into the series root folder as
 `<Series Title>-trailer.mkv`, which Jellyfin/Kodi/Plex play for the show.
 
@@ -130,7 +149,7 @@ In Sonarr:
 
 Settings -> Connect -> + -> Webhook
 
-- **URL:** `http://trailerbuddharr:8080/webhook/YOUR_TRAILERBUDDHARR_API_KEY`
+- **URL:** `http://buddharr:8080/webhook/YOUR_BUDDHARR_API_KEY`
   (the same URL as Radarr — the payload tells the two apart)
 - **Method:** `POST`
 - **Triggers:** enable **On Import** (a.k.a. "On File Import") and
@@ -141,7 +160,7 @@ Handled events (Sonarr sends `eventType` at the top level of the JSON):
 | `eventType`     | Effect |
 |-----------------|--------|
 | `Download`      | Episode imported — adds/updates the series (`id`, `tmdbId`, `title`, `year`, `path`) and downloads its trailer once. Sonarr fires this per episode; once the trailer exists further imports are a no-op. |
-| `SeriesDelete`  | Series removed from Sonarr — deletes it from TrailerBuddharr. |
+| `SeriesDelete`  | Series removed from Sonarr — deletes it from Buddharr. |
 | `Test`          | Replies `200 {"ok": true}`. |
 | everything else (`EpisodeFileDelete`, `Grab`, `Rename`, `Health`, …) | `200 {"ignored": true}`. A single episode file delete leaves the series-level trailer alone. |
 
@@ -167,7 +186,7 @@ Response: `{"added": N, "updated": N, "pruned": N, "sonarr_total": N}`.
 
 ## Trailer download
 
-After a trailer is found, TrailerBuddharr downloads it with `yt-dlp` as
+After a trailer is found, Buddharr downloads it with `yt-dlp` as
 `<movie file stem>-trailer.mp4` in the movie's folder (H.264/AAC mp4 when
 available, otherwise best up to `TRAILER_MAX_HEIGHT`, default 1080p). The
 image ships `ffmpeg` for the muxing.
@@ -186,7 +205,7 @@ WebUI (e.g. the yt-dlp message, "No movie file path known", or
 ### YouTube search fallback
 
 When TMDB lists no trailer **or its trailer will not download** (private,
-region-locked, removed…), TrailerBuddharr runs a plain YouTube search for
+region-locked, removed…), Buddharr runs a plain YouTube search for
 `"<title> <language> trailer"` (e.g. *"Dune deutsch trailer"*). Hits are
 ranked — titles containing "trailer" and a trailer-ish length first, then
 YouTube's own order — and tried in turn until one downloads. Such
@@ -196,7 +215,7 @@ trailers show a **· YouTube search** marker in the WebUI (never marked
 
 ## Jellyfin refresh
 
-Configure the Jellyfin API and TrailerBuddharr triggers a targeted metadata
+Configure the Jellyfin API and Buddharr triggers a targeted metadata
 refresh for the movie right after the download, so Jellyfin notices the
 new local trailer without waiting for its next library scan:
 
@@ -206,16 +225,104 @@ JELLYFIN_API_KEY=...                # Jellyfin -> Dashboard -> API Keys -> +
 ```
 
 The movie is matched by TMDB id (`ProviderIds.Tmdb`), falling back to the
-file path. TrailerBuddharr then calls `POST /Items/{id}/Refresh` (no image
+file path. Buddharr then calls `POST /Items/{id}/Refresh` (no image
 refresh, nothing replaced). It is best-effort: failures are logged as a
 `WARNING` and never fail the download. If `JELLYFIN_URL` /
 `JELLYFIN_API_KEY` are unset, this step is skipped.
 
+## Housekeeper
+
+For a single Jellyfin user and movies only. It needs the Jellyfin API
+(above), a user, a Telegram bot and, optionally, Letterboxd and Radarr.
+
+**Flow**
+
+1. Buddharr reads the user's play state from Jellyfin every
+   `WATCHED_POLL_SECONDS` (default 300). An optional Jellyfin webhook makes
+   it react immediately (see below). The first time a movie is seen only its
+   state is recorded, so your existing history never triggers anything.
+2. A movie that turns *watched* (or is played again) opens a cycle with a
+   grace period of `WATCHED_GRACE_MINUTES` (default 5). Marking it unwatched
+   again inside that window cancels the cycle.
+3. Afterwards the Telegram bot asks for a rating (½ to 5 stars, or skip) and
+   then "Delete movie?". Deleting needs a second confirmation. Unanswered
+   questions stay open; nothing happens on its own.
+4. A rating is queued for Letterboxd with the day you marked the movie as
+   watched as diary date. A film you already logged is entered as a rewatch.
+   The delete question never waits for Letterboxd.
+5. Delete = Radarr `DELETE /movie/{id}?deleteFiles=true&addImportExclusion=true`.
+   Buddharr checks the TMDB id first, verifies the movie is on the exclusion
+   list afterwards and then tells Jellyfin to drop the item.
+
+**Setup**
+
+```env
+JELLYFIN_URL=http://jellyfin:8096
+JELLYFIN_API_KEY=...
+JELLYFIN_USERNAME=your_jellyfin_username   # or JELLYFIN_USER_ID
+RADARR_URL=http://radarr:7878              # needed for deleting
+RADARR_API_KEY=...
+
+TELEGRAM_BOT_TOKEN=...   # create a bot with @BotFather
+TELEGRAM_CHAT_ID=...     # your own chat id; taps from other chats are ignored
+
+LETTERBOXD_API_KEY=...        # optional, see the warning below
+LETTERBOXD_API_SECRET=...
+LETTERBOXD_USERNAME=...
+LETTERBOXD_PASSWORD=...
+```
+
+Telegram uses long polling, so the bot must not have a webhook set and no
+port needs to be exposed. Without the Telegram variables the Housekeeper
+still tracks watched movies and the UI works; it just asks nothing.
+
+Optional, for instant detection: install Jellyfin's *Webhook* plugin, add a
+*Generic Destination* for the event **User Data Saved** (user: yours) and
+send `{"ItemId": "{{ItemId}}", "UserId": "{{UserId}}"}` to
+`http://buddharr:8080/webhook/jellyfin` with the request headers
+`Content-Type: application/json` and `X-API-Key: YOUR_BUDDHARR_API_KEY`
+(alternatively put the key into the URL: `/webhook/jellyfin/YOUR_BUDDHARR_API_KEY`).
+
+**Letterboxd**
+
+> Letterboxd's official API is closed to hobby projects. Buddharr uses the
+> API of the Letterboxd mobile app with that app's key and secret, which you
+> have to obtain yourself. It is unofficial and can stop working at any time.
+
+Requests are signed and spaced out, and Letterboxd's rate limit (a ~5 minute
+block after a burst) is respected. If Letterboxd is unreachable or throttling,
+ratings wait in a queue and are retried (after 1 min, 5 min, 30 min, 2 h, then
+every 6 h). Rejected credentials are retried three times, an unacceptable
+request (e.g. film not found on Letterboxd) fails at once. In both cases the
+bot sends you a note and the Housekeeper tab offers *Retry*.
+
+**Web UI**
+
+- **Housekeeper tab:** all movies with their Jellyfin and Letterboxd state,
+  filters, checkboxes. *In Letterboxd übertragen* queues the selection with a
+  rating and a date (Jellyfin's last played date, today or a custom day), which
+  also backfills movies you watched earlier; the queue sends one film about
+  every 30 seconds. *Aus Radarr löschen* asks for confirmation and deletes
+  like the Telegram flow does (files and import exclusion).
+- **Logbuch tab:** one list for Trailer and Housekeeper events (what was sent
+  to Letterboxd, what you tapped in Telegram, what Jellyfin and Radarr did),
+  filterable by area, source and problems. Entries are kept for 90 days;
+  tokens, keys and passwords are never written to it.
+
+**Safety**
+
+- Only the configured chat can answer; a button only works while its
+  question is still the current step, so old messages cannot trigger anything.
+- Cycles are stored in SQLite, so a restart loses nothing; a delete that was
+  interrupted is resolved on the next start.
+- Deleting in Radarr is irreversible. The exclusion list stops it from being
+  re-imported by a list sync.
+
 ## Important path mapping
 
 Radarr (webhook and API) reports the movie file path as *it* sees it, and
-TrailerBuddharr writes `<movie>-trailer.mp4` next to that file — so the
-TrailerBuddharr container must see the same path **and have write access**.
+Buddharr writes `<movie>-trailer.mp4` next to that file — so the
+Buddharr container must see the same path **and have write access**.
 
 In this setup both containers mount the same `media_storage` volume at
 `/media`, so paths such as `/media/movies/...` are valid and writable.
@@ -241,7 +348,7 @@ finds nothing the movie is marked `not_found`.
 
 ## Environment
 
-`TRAILER_LANGUAGE` picks the language TrailerBuddharr asks TMDB for. It
+`TRAILER_LANGUAGE` picks the language Buddharr asks TMDB for. It
 tries the specific locale first, then the base language (e.g. `de-DE`
 then `de`), and prefers official trailers. Any TMDB language works;
 accepted spellings include:
@@ -265,6 +372,9 @@ hit. `false` = TMDB only.
 auto-fetched from Radarr. `0` disables the scheduler (the manual
 *Fetch from Radarr* button still works). No effect without the Radarr API.
 
+`WATCHED_GRACE_MINUTES` (default `5`) and `WATCHED_POLL_SECONDS` (default
+`300`, minimum 30) tune the [Housekeeper](#housekeeper).
+
 `LOG_LEVEL` (default `INFO`) controls log verbosity. Trailer downloads,
 Radarr syncs and webhook events are logged to stdout; failures are logged
 at `ERROR`/`WARNING` and also stored on the movie (shown in the WebUI).
@@ -274,7 +384,7 @@ at `ERROR`/`WARNING` and also stored on the movie (shown in the WebUI).
 The image runs as a non-root user (`uid:gid` `1000:1000`), matching the
 `media_storage` CIFS mount options. If you bind-mount a host directory at
 `/data` (the SQLite DB), make sure it is writable by `1000:1000`, e.g.
-`chown -R 1000:1000 ./data/trailerbuddharr` once.
+`chown -R 1000:1000 ./data/buddharr` once.
 
 ## Container image
 
@@ -283,8 +393,8 @@ multi-arch image (`linux/amd64`, `linux/arm64`) and pushes it to the GitHub
 Container Registry:
 
 ```
-ghcr.io/foorschtbar/trailerbuddharr:latest
-ghcr.io/foorschtbar/trailerbuddharr:sha-<commit>   # pin a specific build
+ghcr.io/foorschtbar/buddharr:latest
+ghcr.io/foorschtbar/buddharr:sha-<commit>   # pin a specific build
 ```
 
 - **on every push to `master`** — rolling `latest`, reusing the layer cache
@@ -315,7 +425,7 @@ Example response:
 
 ```json
 {
-  "service": "TrailerBuddharr",
+  "service": "Buddharr",
   "language": "de-DE",
   "total_movies": 1247,
   "downloaded": 902,
@@ -371,7 +481,7 @@ WebUI this is the **Reset** button, shown on movies that are
 `homepage-services.yaml` is a ready-made [Homepage](https://gethomepage.dev)
 entry — a `customapi` widget on `/api/stats` (send the API key as the
 `X-API-Key` header) showing Trailers / Missing / Not Found / Errors. The icon is
-served by TrailerBuddharr itself at `GET /icon.png` (no auth), so `icon:`
+served by Buddharr itself at `GET /icon.png` (no auth), so `icon:`
 just points at that URL. (`GET /logo.svg` still redirects there for older
 configs.)
 
@@ -381,7 +491,7 @@ publicly without a key, protect it with your reverse-proxy middleware.
 
 ## API key
 
-Set `TRAILERBUDDHARR_API_KEY` in `.env`.
+Set `BUDDHARR_API_KEY` in `.env`.
 
 The following endpoints require the `X-API-Key` header when an API key is
 configured:
@@ -395,18 +505,25 @@ configured:
 - `POST /api/download-all`
 - `POST /api/download/cancel`
 - `POST /api/sync`
+- `GET /api/log`, `GET /api/housekeeper/movies`, `GET /api/housekeeper/queue`,
+  `POST /api/housekeeper/transfer`, `POST /api/housekeeper/retry-failed`,
+  `POST /api/housekeeper/delete` (the Housekeeper tab's endpoints)
 
-The Radarr webhook uses the same key but carries it in the URL path
-instead of a header (Radarr cannot send custom headers reliably):
+The webhooks (Radarr, Sonarr, Jellyfin) take the key either in the
+`X-API-Key` header or as the last path segment, whichever your tool supports:
 
-- `POST /webhook/{apikey}`
+- `POST /webhook` and `POST /webhook/{apikey}` (Radarr and Sonarr)
+- `POST /webhook/jellyfin` and `POST /webhook/jellyfin/{apikey}` (Jellyfin)
+
+Radarr and Sonarr (v4+) have a *Headers* list in their webhook settings, so
+the key does not have to appear in the URL (and in proxy logs).
 
 Example:
 
 ```bash
 curl \
   -H "X-API-Key: your-secret-key" \
-  https://media.example.com/trailer/api/stats
+  https://media.example.com/buddharr/api/stats
 ```
 
 The WebUI uses its own login form (see below); its in-page buttons call
@@ -416,16 +533,16 @@ the API through that same browser session (cookie).
 
 The service is configured with:
 
-`ROOT_PATH=/trailer`
+`ROOT_PATH=/buddharr`
 
 This is important when it is exposed as:
 
-`https://media.example.com/trailer`
+`https://media.example.com/buddharr`
 
-FastAPI then generates/uses the correct `/trailer/...` paths instead of
+FastAPI then generates/uses the correct `/buddharr/...` paths instead of
 trying to access `/api/...` at the domain root.
 
-Traefik should forward `/trailer` to the container without stripping the
+Traefik should forward `/buddharr` to the container without stripping the
 prefix. Do not add a `StripPrefix` middleware with this configuration.
 
 
@@ -446,7 +563,7 @@ is open (no login). If an API key is set without a login, `GET /` returns
 `403` — configure a login alongside any API key.
 
 - `GET /login` — the form; `POST /login` sets a signed, HTTP-only session
-  cookie (`tb_session`, 30-day lifetime) and redirects to the app.
+  cookie (`buddharr_session`, 30-day lifetime) and redirects to the app.
 - `POST /logout` — the **Log out** button in the header; clears the cookie.
 - Unauthenticated requests to `/` redirect to `/login`; unauthenticated
   `/api/*` requests get `401`.
@@ -460,7 +577,7 @@ arrives over HTTPS (directly or via `X-Forwarded-Proto`).
 ## Radarr webhook authentication
 
 The Radarr webhook is a `POST` endpoint that carries the shared
-`TRAILERBUDDHARR_API_KEY` as the last path segment:
+`BUDDHARR_API_KEY` as the last path segment:
 
 `POST /webhook/{apikey}`
 
@@ -468,7 +585,7 @@ Configure Radarr's Webhook Connect entry as:
 
 ```text
 URL:
-http://trailerbuddharr:8080/webhook/YOUR_TRAILERBUDDHARR_API_KEY
+http://buddharr:8080/webhook/YOUR_BUDDHARR_API_KEY
 
 Method:
 POST
@@ -477,7 +594,7 @@ Triggers:
 On Import, On Movie Delete, On Movie File Delete
 ```
 
-If `TRAILERBUDDHARR_API_KEY` is not configured, the webhook accepts any
+If `BUDDHARR_API_KEY` is not configured, the webhook accepts any
 path segment and performs no authentication.
 
 ## Homepage API authentication
@@ -486,35 +603,35 @@ Homepage uses the API key as an HTTP header:
 
 ```yaml
 headers:
-  X-API-Key: "YOUR_TRAILERBUDDHARR_API_KEY"
+  X-API-Key: "YOUR_BUDDHARR_API_KEY"
 ```
 
 Endpoint:
 
-`GET /trailer/api/stats`
+`GET /buddharr/api/stats`
 
 The same key authenticates the Radarr webhook (passed in the URL path).
 
 
 ## Shared API key
 
-TrailerBuddharr uses **one shared API key** for both Homepage and Radarr:
+Buddharr uses **one shared API key** for both Homepage and Radarr:
 
 ```env
-TRAILERBUDDHARR_API_KEY=your-long-random-secret
+BUDDHARR_API_KEY=your-long-random-secret
 ```
 
 Homepage sends it as:
 
 ```yaml
 headers:
-  X-API-Key: "YOUR_TRAILERBUDDHARR_API_KEY"
+  X-API-Key: "YOUR_BUDDHARR_API_KEY"
 ```
 
 Radarr sends the same key as the last segment of the webhook URL:
 
 ```text
-http://trailerbuddharr:8080/webhook/YOUR_TRAILERBUDDHARR_API_KEY
+http://buddharr:8080/webhook/YOUR_BUDDHARR_API_KEY
 ```
 
 The Radarr webhook is a `POST` request.
