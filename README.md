@@ -300,6 +300,12 @@ every 6 h). Rejected credentials are retried three times, an unacceptable
 request (e.g. film not found on Letterboxd) fails at once. In both cases the
 bot sends you a note and the Housekeeper tab offers *Retry*.
 
+A diary entry can carry the rating, the watched date, a rewatch flag, a review
+text, tags and a ♥ like (verified against the live API). Note that rating, "watched"
+and ♥ also live on the *film* in your Letterboxd account, not only in the diary
+entry: deleting an entry on Letterboxd (or via the API) does **not** take them back.
+To undo a like after a test, switch it off on the film page.
+
 **Web UI**
 
 - **Housekeeper tab:** all movies with their Jellyfin and Letterboxd state,
