@@ -177,3 +177,21 @@ def test_list_carries_item_id_and_browser_url(db, monkeypatch):
     assert data["movies"][0]["jf_item_id"] == "abc123" and data["jellyfin_url"] == "http://jellyfin:8096"
     monkeypatch.setenv("JELLYFIN_PUBLIC_URL", "https://jf.example.com/")
     assert hkapi.movies()["jellyfin_url"] == "https://jf.example.com"
+
+
+def test_transfer_stores_like_tags_and_review_for_one_movie(db):
+    m = movie(db, 1)
+    out = hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=8, like=True,
+                                               tags=[" kino ", "kino", "", "anna"], review=" Stark. "))
+    assert out["queued"] == 1
+    ev = db.scalar(select(WatchEvent))
+    assert ev.lb_like is True and ev.lb_review == "Stark." and ev.lb_tags == "kino,anna"
+    log = db.scalars(select(EventLog)).one()
+    assert "♥" in log.detail and "Review 6 Zeichen" in log.detail and "Stark" not in log.detail
+
+
+def test_review_needs_exactly_one_movie(db):
+    a, b = movie(db, 1), movie(db, 2)
+    with pytest.raises(HTTPException):
+        hkapi.transfer(hkapi.TransferRequest(ids=[a.id, b.id], rating=8, review="text"))
+    assert hkapi.transfer(hkapi.TransferRequest(ids=[a.id, b.id], rating=8, like=True, tags=["x"]))["queued"] == 2

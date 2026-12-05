@@ -50,10 +50,11 @@ class FakeLB:
             raise self.error[1]
         return f"LID{tmdb}"
 
-    def log(self, film, half, day, rewatch):
+    def log(self, film, half, day, rewatch, like=False, review=None, tags=None):
         if self.error and self.error[0] == "log":
             raise self.error[1]
         self.calls.append((film, half, day, rewatch))
+        self.extras = (like, review, tags)
         return "entry"
 
 
@@ -194,3 +195,13 @@ def test_local_date_follows_the_container_timezone(monkeypatch):
     finally:
         monkeypatch.setenv("TZ", "UTC")
         time.tzset()
+
+
+def test_like_review_and_tags_are_passed_and_logged(db, lb):
+    pending(db, lb_like=True, lb_review="Sehr gut", lb_tags="kino, mit-anna")
+    lbsync.process_pending()
+    like, review, tags = lb.extras
+    assert like is True and review == "Sehr gut" and [x.strip() for x in tags] == ["kino", "mit-anna"]
+    log = db.scalars(select(EventLog)).one()
+    assert "♥" in log.detail and "Review 8 Zeichen" in log.detail and "Tags:" in log.detail
+    assert "Sehr gut" not in log.detail

@@ -102,6 +102,6 @@ def answer_callback(callback_id: str, text: str | None = None) -> None:
 def get_updates(offset: int, timeout: int = 50) -> list[dict]:
     return _call(
         "getUpdates",
-        {"offset": offset, "timeout": timeout, "allowed_updates": ["callback_query"]},
+        {"offset": offset, "timeout": timeout, "allowed_updates": ["callback_query", "message"]},
         timeout=timeout + 15,
     ) or []

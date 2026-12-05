@@ -128,6 +128,17 @@ def _ensure_schema():
                 conn.exec_driver_sql(f"ALTER TABLE movies ADD COLUMN {column} {ddl}")
                 logger.info("Added movies.%s column", column)
 
+        # Housekeeper: optional Letterboxd extras on a cycle.
+        have = {
+            row[1] for row in conn.exec_driver_sql("PRAGMA table_info(watch_events)")
+        }
+        for column, ddl in (
+            ("lb_like", "BOOLEAN"), ("lb_review", "TEXT"), ("lb_tags", "TEXT"),
+        ):
+            if have and column not in have:
+                conn.exec_driver_sql(f"ALTER TABLE watch_events ADD COLUMN {column} {ddl}")
+                logger.info("Added watch_events.%s column", column)
+
         # search -> download vocabulary: old statuses become downloaded /
         # error, and any job left mid-run goes back to pending.
         conn.exec_driver_sql(

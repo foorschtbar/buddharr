@@ -216,3 +216,13 @@ def test_configured_needs_all_four_settings(monkeypatch):
     assert letterboxd.configured() is True
     monkeypatch.setenv("LETTERBOXD_PASSWORD", "")
     assert letterboxd.configured() is False
+
+
+def test_log_entry_sends_like_review_and_tags_only_when_given(lb):
+    lb.queue = [FakeResp(200, TOKEN), FakeResp(200, {"id": "a"}), FakeResp(200, {"id": "b"})]
+    letterboxd.log_entry("F", 8, date(2026, 1, 2), False)
+    assert set(lb.calls[-1]["json"]) == {"filmId", "rating", "diaryDetails"}
+    letterboxd.log_entry("F", 8, date(2026, 1, 2), False, like=True, review="  Toll  ", tags=["kino", " ", "mit anna"])
+    body = lb.calls[-1]["json"]
+    assert body["like"] is True and body["tags"] == ["kino", "mit anna"]
+    assert body["review"] == {"text": "Toll", "containsSpoilers": False}

@@ -301,14 +301,24 @@ def film_relationship(film_id: str) -> dict:
     return data.get("relationship", data)
 
 
-def log_entry(film_id: str, half_stars: int, watched_on, rewatch: bool) -> str:
-    """Create a diary entry. ``half_stars`` is 1..10, ``watched_on`` a date."""
+def log_entry(film_id: str, half_stars: int, watched_on, rewatch: bool,
+              like: bool = False, review: str | None = None, tags=None) -> str:
+    """Create a diary entry. ``half_stars`` is 1..10, ``watched_on`` a date.
+    Optional: ``like`` (heart), ``review`` text and a list of ``tags``."""
     if not 1 <= half_stars <= 10:
         raise LetterboxdError("Bewertung außerhalb von 0,5 bis 5", kind="client")
-    entry = _api("POST", "/log-entries", json_body={
+    body = {
         "filmId": film_id,
         "rating": half_stars / 2,
         "diaryDetails": {"diaryDate": watched_on.isoformat(), "rewatch": bool(rewatch)},
-    }) or {}
+    }
+    if like:
+        body["like"] = True
+    if review and review.strip():
+        body["review"] = {"text": review.strip()[:100000], "containsSpoilers": False}
+    tags = [t.strip() for t in (tags or []) if t and t.strip()]
+    if tags:
+        body["tags"] = tags
+    entry = _api("POST", "/log-entries", json_body=body) or {}
     entry = entry.get("logEntry", entry)
     return entry.get("id", "")

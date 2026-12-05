@@ -41,6 +41,9 @@ class TransferRequest(BaseModel):
     date_mode: str = "jellyfin"      # jellyfin | today | custom
     date: Optional[str] = None       # YYYY-MM-DD for custom
     repeat: bool = False             # also log movies already sent (as rewatch)
+    like: bool = False               # heart
+    tags: list[str] = []
+    review: Optional[str] = None     # only for a single movie
 
 
 class IdsRequest(BaseModel):
@@ -73,7 +76,8 @@ def movies():
                 "last_played": _iso(m.jf_last_played),
                 "imported": _iso(m.radarr_file_added),
                 "cycle": None if ev is None else {
-                    "state": ev.state, "rating": ev.rating,
+                    "state": ev.state, "rating": ev.rating, "like": bool(ev.lb_like),
+                    "has_review": bool(ev.lb_review),
                     "lb_status": ev.lb_status, "lb_error": ev.lb_error,
                     "watched_at": _iso(ev.watched_at),
                 },
@@ -125,6 +129,12 @@ def transfer(req: TransferRequest):
         raise HTTPException(status_code=400, detail="Unbekannter Datumsmodus")
     if not letterboxd.configured():
         raise HTTPException(status_code=400, detail="Letterboxd ist nicht konfiguriert")
+    review = (req.review or "").strip() or None
+    if review and len(set(req.ids)) != 1:
+        raise HTTPException(status_code=400, detail="Ein Review-Text geht nur bei genau einem Film")
+    if review and len(review) > 100000:
+        raise HTTPException(status_code=400, detail="Review-Text zu lang")
+    tags = list(dict.fromkeys(t.strip() for t in req.tags if t.strip()))[:30]
     custom = _parse_day(req.date) if req.date_mode == "custom" else None
     if custom and custom > datetime.utcnow():
         raise HTTPException(status_code=400, detail="Das Datum liegt in der Zukunft")
@@ -166,11 +176,16 @@ def transfer(req: TransferRequest):
                     title=m.title, year=m.year, jellyfin_item_id=m.jf_item_id,
                     watched_at=day, due_at=now, jf_last_played=m.jf_last_played,
                     state="imported", rating=req.rating, lb_status="pending",
+                    lb_like=req.like or None, lb_review=review,
+                    lb_tags=",".join(tags) or None,
                 ))
                 log_event(
                     "housekeeper", "letterboxd",
                     f"{m.title}: manuell zur Übertragung vorgemerkt",
-                    detail=f"UI · {req.rating / 2:g} ★ · Datum {day:%Y-%m-%d} ({req.date_mode})",
+                    detail=f"UI · {req.rating / 2:g} ★ · Datum {day:%Y-%m-%d} ({req.date_mode})"
+                           + (" · ♥" if req.like else "")
+                           + (f" · Review {len(review)} Zeichen" if review else "")
+                           + (f" · Tags: {', '.join(tags)}" if tags else ""),
                     tmdb_id=m.tmdb_id, title=m.title, db=db,
                 )
                 queued += 1

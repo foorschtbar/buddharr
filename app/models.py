@@ -133,6 +133,11 @@ class WatchEvent(Base):
     lb_error = Column(Text, nullable=True)
     lb_film_id = Column(String, nullable=True)
     lb_rewatch = Column(Boolean, nullable=True)
+    # Optional extras for the Letterboxd entry: like (heart), review text,
+    # comma-separated tags.
+    lb_like = Column(Boolean, nullable=True)
+    lb_review = Column(Text, nullable=True)
+    lb_tags = Column(Text, nullable=True)
 
 
 class EventLog(Base):

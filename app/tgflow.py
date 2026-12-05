@@ -3,7 +3,10 @@
 Flow of a ``WatchEvent`` (state in brackets)::
 
     due ──send──> "Bewertung?" (asked_rating)
-        ──star / skip──> "Film löschen?" (asked_delete)
+        ──star──> "Noch etwas für Letterboxd?" (asked_extras: like button,
+                  a plain message becomes the review text, "Fertig")
+        ──Fertig / Timeout──> "Film löschen?" (asked_delete)
+        ──skip (no rating)──> "Film löschen?" (asked_delete)
         ──Behalten──> kept
         ──Löschen──> "Wirklich löschen?" (confirm_delete)
             ──Ja──> deleting ──> deleted (Radarr removes files + movie and
@@ -49,7 +52,13 @@ MAX_SENDS_PER_TICK = 3
 # A cycle stuck in "deleting" (crash mid-delete) is looked at after this long.
 STUCK_DELETE_AFTER = timedelta(minutes=10)
 
-_CALLBACK_RE = re.compile(r"^([rsdc]):(\d+)(?::(\d+|[yn]))?$")
+# The Letterboxd entry is only queued once the extras step is finished, so
+# like and review end up in the same diary entry. Without an answer the step
+# finishes by itself after this long and the rating is sent as it is.
+EXTRAS_TIMEOUT = timedelta(minutes=15)
+MAX_REVIEW_CHARS = 4000
+
+_CALLBACK_RE = re.compile(r"^([rsdclf]):(\d+)(?::(\d+|[yn]))?$")
 
 
 class Reply(NamedTuple):
@@ -97,8 +106,29 @@ def _ask_rating_text(ev) -> str:
     return f"🎬 {_title(ev)} – gesehen.\nBewertung?"
 
 
+def _summary(ev) -> str:
+    extra = (" · ♥" if ev.lb_like else "") + (" · Review" if ev.lb_review else "")
+    return f"{_title(ev)} · {_rating_text(ev.rating)}{extra}"
+
+
+def extras_keyboard(cycle_id: int, like: bool):
+    return [[("♥ Geliked ✓" if like else "♥ Liken", f"l:{cycle_id}"),
+             ("Fertig ✓", f"f:{cycle_id}")]]
+
+
+def _extras_text(ev) -> str:
+    review = ""
+    if ev.lb_review:
+        snippet = ev.lb_review if len(ev.lb_review) <= 200 else ev.lb_review[:200] + "…"
+        review = f"\nReview: „{snippet}“"
+    return (f"{_title(ev)} · {_rating_text(ev.rating)}\n"
+            "Noch etwas für Letterboxd? Schreib mir einen Review-Text als "
+            "Nachricht oder tippe auf ♥ Liken. Mit „Fertig“ geht es weiter."
+            f"{review}")
+
+
 def _ask_delete_text(ev) -> str:
-    return f"{_title(ev)} · {_rating_text(ev.rating)}\nFilm löschen?"
+    return f"{_summary(ev)}\nFilm löschen?"
 
 
 def _file_size_text(db, ev) -> str:
@@ -122,7 +152,7 @@ def _confirm_text(db, ev) -> str:
 
 
 def _final_text(ev, line: str) -> str:
-    return f"{_title(ev)} · {_rating_text(ev.rating)}\n{line}"
+    return f"{_summary(ev)}\n{line}"
 
 
 def parse_callback(data: str):
@@ -204,6 +234,18 @@ def _log(db, ev, text, detail, status="ok", source="telegram"):
     )
 
 
+def _finish_extras(db, ev, how: str) -> None:
+    """Queue the rating (with like/review) for Letterboxd and move on to the
+    delete question. Caller commits."""
+    ev.lb_status = "pending"
+    ev.state = "asked_delete"
+    bits = [b for b in (
+        "♥" if ev.lb_like else "",
+        f"Review {len(ev.lb_review)} Zeichen" if ev.lb_review else "") if b]
+    _log(db, ev, f"{ev.title}: Rating für Letterboxd vorgemerkt"
+         + (f" ({', '.join(bits)})" if bits else ""), how)
+
+
 def _apply(db, ev, action: str, arg):
     """Apply one tap to ``ev`` (caller commits). Returns ``None`` when the tap
     is not valid in the current state, else a :class:`Reply`."""
@@ -214,15 +256,28 @@ def _apply(db, ev, action: str, arg):
             if arg is None or not arg.isdigit() or not 1 <= int(arg) <= 10:
                 return None
             ev.rating = int(arg)
-            ev.lb_status = "pending"
+            ev.lb_like = False
+            ev.lb_status = "none"   # queued once the extras step is finished
+            ev.state = "asked_extras"
             _log(db, ev, f"{ev.title}: du hast {_rating_text(ev.rating)} gewählt",
                  f"callback r:{cid}:{ev.rating}")
-        else:
-            ev.rating = None
-            ev.lb_status = "skipped"
-            _log(db, ev, f"{ev.title}: Bewertung übersprungen", f"callback s:{cid}")
+            return Reply(_extras_text(ev), extras_keyboard(cid, False), _rating_text(ev.rating))
+        ev.rating = None
+        ev.lb_status = "skipped"
         ev.state = "asked_delete"
+        _log(db, ev, f"{ev.title}: Bewertung übersprungen", f"callback s:{cid}")
         return Reply(_ask_delete_text(ev), delete_keyboard(cid), _rating_text(ev.rating))
+
+    if action == "l" and ev.state == "asked_extras":
+        ev.lb_like = not ev.lb_like
+        _log(db, ev, f"{ev.title}: Like {'gesetzt' if ev.lb_like else 'entfernt'}",
+             f"callback l:{cid}")
+        return Reply(_extras_text(ev), extras_keyboard(cid, ev.lb_like),
+                     "♥ vorgemerkt" if ev.lb_like else "Like entfernt")
+
+    if action == "f" and ev.state == "asked_extras":
+        _finish_extras(db, ev, f"callback f:{cid}")
+        return Reply(_ask_delete_text(ev), delete_keyboard(cid), "Weiter")
 
     if action == "d" and ev.state == "asked_delete" and arg in ("y", "n"):
         if arg == "n":
@@ -300,10 +355,66 @@ def _answer(cb_id, text) -> None:
         logger.warning("Telegram: could not answer callback: %s", exc)
 
 
+def handle_message(msg: dict) -> None:
+    """A plain message from the configured chat is the review text of the
+    cycle that is in the extras step (if any). Everything else is ignored."""
+    chat = str((msg.get("chat") or {}).get("id", ""))
+    text = (msg.get("text") or "").strip()
+    if not telegram.configured() or chat != telegram.chat_id() or not text or text.startswith("/"):
+        return
+    target = None
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            ev = db.scalar(select(WatchEvent).where(
+                WatchEvent.state == "asked_extras", WatchEvent.tg_message_id.is_not(None)
+            ).order_by(WatchEvent.id.desc()))
+            if ev is None:
+                return
+            ev.lb_review = text[:MAX_REVIEW_CHARS]
+            _log(db, ev, f"{ev.title}: Review-Text erhalten ({len(ev.lb_review)} Zeichen)",
+                 f"message in chat · Cycle {ev.id}")
+            target = (ev.tg_chat_id or chat, ev.tg_message_id, _extras_text(ev),
+                      extras_keyboard(ev.id, bool(ev.lb_like)))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    _edit(*target)
+
+
+def finish_stale_extras() -> int:
+    """Finish extras steps nobody answered, so the rating is not held back
+    forever. Returns how many were finished."""
+    done = []
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            cutoff = housekeeper._now() - EXTRAS_TIMEOUT
+            for ev in db.scalars(select(WatchEvent).where(
+                    WatchEvent.state == "asked_extras", WatchEvent.updated_at < cutoff)):
+                _finish_extras(db, ev, f"Timeout nach {int(EXTRAS_TIMEOUT.total_seconds() // 60)} min")
+                done.append((ev.tg_chat_id, ev.tg_message_id, _ask_delete_text(ev), delete_keyboard(ev.id)))
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    for chat, message_id, text, keyboard in done:
+        if chat and message_id:
+            _edit(chat, message_id, text, keyboard)
+    return len(done)
+
+
 def handle_update(update: dict) -> None:
     cb = update.get("callback_query")
     if cb:
         handle_callback(cb)
+    elif update.get("message"):
+        handle_message(update["message"])
 
 
 # --- deleting --------------------------------------------------------------

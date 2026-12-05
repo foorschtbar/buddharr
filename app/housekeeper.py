@@ -34,7 +34,8 @@ logger = logging.getLogger("app.housekeeper")
 
 # Cycles that have not been cancelled or finished.
 OPEN_STATES = (
-    "grace", "due", "asked_rating", "asked_delete", "confirm_delete", "deleting",
+    "grace", "due", "asked_rating", "asked_extras", "asked_delete",
+    "confirm_delete", "deleting",
 )
 # States before the user has been asked anything: a reset may still cancel.
 CANCELLABLE_STATES = ("grace", "due")
@@ -331,6 +332,7 @@ def _loop() -> None:
         try:
             tgflow.send_due_questions()
             tgflow.recover_stuck_deletes()
+            tgflow.finish_stale_extras()
         except Exception as exc:  # noqa: BLE001
             _warn_once("tg-tick", "Housekeeper Telegram step failed: %s", exc)
         try:

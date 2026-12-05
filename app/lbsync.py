@@ -52,6 +52,17 @@ def _notify(text: str) -> None:
         logger.warning("Could not send Telegram note: %s", exc)
 
 
+def _extras_detail(snap: dict) -> str:
+    parts = []
+    if snap.get("like"):
+        parts.append("♥")
+    if snap.get("review"):
+        parts.append(f"Review {len(snap['review'])} Zeichen")
+    if snap.get("tags"):
+        parts.append("Tags: " + ", ".join(snap["tags"]))
+    return " · " + " · ".join(parts) if parts else ""
+
+
 def _next_pending(db, now):
     return db.scalar(
         select(WatchEvent)
@@ -79,6 +90,8 @@ def process_pending() -> int:
                 "id": ev.id, "tmdb_id": ev.tmdb_id, "title": ev.title,
                 "rating": ev.rating, "watched_at": ev.watched_at,
                 "film_id": ev.lb_film_id,
+                "like": bool(ev.lb_like), "review": ev.lb_review,
+                "tags": [t for t in (ev.lb_tags or "").split(",") if t.strip()],
                 # a movie we already sent once is a rewatch
                 "seen_before": db.scalar(
                     select(WatchEvent.id).where(
@@ -100,7 +113,8 @@ def process_pending() -> int:
         rel = letterboxd.film_relationship(film_id)
         rewatch = snap["seen_before"] or bool(rel.get("watched") or rel.get("diaryEntries"))
         day = _local_date(snap["watched_at"])
-        letterboxd.log_entry(film_id, snap["rating"], day, rewatch)
+        letterboxd.log_entry(film_id, snap["rating"], day, rewatch,
+                             like=snap["like"], review=snap["review"], tags=snap["tags"])
     except letterboxd.LetterboxdError as exc:
         _record_failure(snap, film_id, exc)
         return 0
@@ -118,7 +132,8 @@ def process_pending() -> int:
                 "housekeeper", "letterboxd",
                 f"{ev.title}: Rating an Letterboxd übertragen",
                 detail=f"POST /log-entries → 200 · {_stars(snap['rating'])} ★ · "
-                       f"diaryDate {day} · rewatch={str(rewatch).lower()}",
+                       f"diaryDate {day} · rewatch={str(rewatch).lower()}"
+                       + _extras_detail(snap),
                 tmdb_id=ev.tmdb_id, title=ev.title, db=db,
             )
             db.commit()

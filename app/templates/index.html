@@ -153,6 +153,14 @@ dialog::backdrop { background: rgba(0,0,0,.6); }
 dialog h2 { margin: 0 0 10px; font-size: 16px; }
 dialog ul { margin: 10px 0; padding-left: 20px; max-height: 240px; overflow: auto; }
 dialog p.msg { white-space: pre-line; margin: 0; }
+#confirmDialog { max-width: 700px; }
+#confirmBody .scroll { max-height: 320px; overflow: auto; margin-top: 12px; border: 1px solid var(--border); border-radius: 6px; }
+table.plan { font-size: 13px; }
+table.plan th:first-child, table.plan td:first-child { width: auto; white-space: normal; }
+table.plan td:last-child, table.plan th:last-child { width: auto; text-align: left; white-space: normal; }
+table.plan tr.skip td { color: var(--muted); }
+table.plan tr.skip td:first-child { text-decoration: line-through; }
+table.plan td.note { color: var(--muted); }
 dialog .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 button.destructive { background: var(--err); border-color: var(--err); color: #fff; }
 button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0645c; }
@@ -231,6 +239,9 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 </select></label>
 <input type="date" id="hkDay" hidden aria-label="Datum">
 <label class="datesel"><input type="checkbox" id="hkRepeat"> auch bereits übertragene (als Rewatch)</label>
+<label class="datesel"><input type="checkbox" id="hkLike"> ♥ Like</label>
+<input type="text" id="hkTags" placeholder="Tags, kommagetrennt" style="width:170px" aria-label="Tags">
+<input type="text" id="hkReview" placeholder="Review (nur bei einem Film)" style="width:210px" aria-label="Review" disabled>
 <span class="toolbar" style="margin-left:auto">
 <button id="hkSend" class="primary" onclick="hkTransfer(this)" disabled>In Letterboxd übertragen (<span class="hkn">0</span>)</button>
 <button id="hkDelete" class="danger" onclick="hkAskDelete()" disabled>Aus Radarr löschen (<span class="hkn">0</span>)</button>
@@ -432,6 +443,7 @@ Das lässt sich nicht rückgängig machen.</p>
 <dialog id="confirmDialog">
 <h2 id="confirmTitle"></h2>
 <p class="msg" id="confirmMsg"></p>
+<div id="confirmBody"></div>
 <div class="actions">
 <button id="confirmNo"></button>
 <button id="confirmYes"></button>
@@ -670,20 +682,20 @@ async function startDownload(url, body, btn) {
             body: body ? JSON.stringify(body) : null,
         });
     } catch (e) {
-        alert("Request failed: " + e);
+        await askInfo("Request failed: " + e);
         markBusy(btn, false);
         return;
     }
     if (toLoginIf401(res)) return;
     if (res.status === 409) {
-        alert("A download is already running.");
+        await askInfo("A download is already running.");
         markBusy(btn, false);
         pollProgress();
         return;
     }
     if (!res.ok) {
         const d = await res.json().catch(() => ({}));
-        alert("Error: " + (d.detail || res.status));
+        await askInfo("Error: " + (d.detail || res.status));
         markBusy(btn, false);
         return;
     }
@@ -712,14 +724,14 @@ async function resetMovie(id, btn) {
             method: "POST", headers: {"Content-Type": "application/json"},
         });
     } catch (e) {
-        alert("Request failed: " + e);
+        await askInfo("Request failed: " + e);
         markBusy(btn, false);
         return;
     }
     if (toLoginIf401(res)) return;
     if (!res.ok) {
         const d = await res.json().catch(() => ({}));
-        alert("Error: " + (d.detail || res.status));
+        await askInfo("Error: " + (d.detail || res.status));
         markBusy(btn, false);
         return;
     }
@@ -745,18 +757,18 @@ async function syncRadarr(btn) {
     try {
         res = await fetch(`${ROOT}/api/sync`, {method: "POST", headers: {"Content-Type": "application/json"}});
     } catch (e) {
-        alert("Fetch failed: " + e);
+        await askInfo("Fetch failed: " + e);
         markBusy(btn, false);
         return;
     }
     if (toLoginIf401(res)) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-        alert("Fetch failed: " + (data.detail || res.status));
+        await askInfo("Fetch failed: " + (data.detail || res.status));
         markBusy(btn, false);
         return;
     }
-    alert(`Fetch done: ${data.added} new, ${data.updated} updated, ${data.pruned} removed.`);
+    await askInfo(`Fetch done: ${data.added} new, ${data.updated} updated, ${data.pruned} removed.`);
     location.reload();
 }
 
@@ -767,18 +779,18 @@ async function syncSonarr(btn) {
     try {
         res = await fetch(`${ROOT}/api/sync/sonarr`, {method: "POST", headers: {"Content-Type": "application/json"}});
     } catch (e) {
-        alert("Fetch failed: " + e);
+        await askInfo("Fetch failed: " + e);
         markBusy(btn, false);
         return;
     }
     if (toLoginIf401(res)) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-        alert("Fetch failed: " + (data.detail || res.status));
+        await askInfo("Fetch failed: " + (data.detail || res.status));
         markBusy(btn, false);
         return;
     }
-    alert(`Fetch done: ${data.added} new, ${data.updated} updated, ${data.pruned} removed.`);
+    await askInfo(`Fetch done: ${data.added} new, ${data.updated} updated, ${data.pruned} removed.`);
     location.reload();
 }
 
@@ -813,22 +825,30 @@ function showTab(name) {
     if (name !== "trailer") liveTimer = setInterval(liveRefresh, LIVE_MS);
 }
 
-// Modal replacement for window.confirm(); resolves true on OK, false otherwise.
-function askConfirm(message, {title = "Bestätigen", ok = "OK", cancel = "Cancel", danger = false} = {}) {
+// Modal replacement for window.confirm() / alert(). ``html`` is trusted markup
+// (callers escape); ``info`` shows a single OK button. Resolves true on OK.
+function askConfirm(message, {title = "Bestätigen", ok = "OK", cancel = "Cancel", danger = false, html = "", info = false} = {}) {
     const dlg = document.getElementById("confirmDialog");
     const yes = document.getElementById("confirmYes"), no = document.getElementById("confirmNo");
     document.getElementById("confirmTitle").textContent = title;
-    document.getElementById("confirmMsg").textContent = message;
-    yes.textContent = ok; no.textContent = cancel;
+    const msg = document.getElementById("confirmMsg");
+    msg.textContent = message; msg.hidden = !message;
+    document.getElementById("confirmBody").innerHTML = html;
+    yes.textContent = ok; no.textContent = cancel; no.hidden = info;
     yes.className = danger ? "destructive" : "primary";
+    yes.disabled = false;
     return new Promise(resolve => {
         const done = v => { yes.onclick = no.onclick = dlg.onclose = null; if (dlg.open) dlg.close(); resolve(v); };
         yes.onclick = () => done(true);
         no.onclick = () => done(false);
         dlg.onclose = () => done(false);   // Esc
         dlg.showModal();
-        no.focus();
+        (info ? yes : no).focus();
     });
+}
+
+function askInfo(message, opts = {}) {
+    return askConfirm(message, {title: "Hinweis", info: true, ...opts});
 }
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
@@ -856,6 +876,7 @@ async function postJSON(url, body) {
 // ---- housekeeper ---------------------------------------------------------
 let hkJf = "", hkMovies = [], hkFiltered = [], hkShown = 100, hkSel = new Set();
 const HK_STATE = {grace: "Karenzzeit", due: "gleich dran", asked_rating: "fragt nach Bewertung",
+    asked_extras: "fragt nach Review/Like",
     asked_delete: "fragt nach Löschen", confirm_delete: "wartet auf Bestätigung",
     deleting: "wird gelöscht", kept: "behalten", deleted: "gelöscht", cancelled: "verworfen",
     imported: "manuell übertragen"};
@@ -925,7 +946,7 @@ function hkRender(reset, more) {
         const lbCell = key === "sent" ? `<span class="lb sent">übertragen</span>` : key === "pending"
             ? `<span class="lb pending">wartet</span>` : key === "failed"
             ? `<span class="lb failed">fehlgeschlagen</span>` : `<span class="lb none">—</span>`;
-        const rating = c && c.rating ? ` <span class="stars">${stars(c.rating)}</span>` : "";
+        const rating = c && c.rating ? ` <span class="stars">${stars(c.rating)}</span>${c.like ? " ♥" : ""}${c.has_review ? " 📝" : ""}` : "";
         const err = c && c.lb_status === "failed" && c.lb_error ? `<div class="state-line err">${esc(c.lb_error)}</div>` : "";
         const jf = !m.known ? `<span class="dot unknown"></span>unbekannt`
             : `<span class="dot ${m.played ? "played" : ""}"></span>${m.played ? "gesehen" : "nicht gesehen"}`;
@@ -959,6 +980,9 @@ function hkToggleAll(box) {
 function hkSync() {
     const n = hkSel.size;
     document.querySelectorAll(".hkn").forEach(e => e.textContent = n);
+    const rv = document.getElementById("hkReview");
+    rv.disabled = n !== 1;
+    if (n !== 1) rv.value = "";
     document.getElementById("hkSend").disabled = !n || !document.getElementById("hkSend").dataset.ok;
     document.getElementById("hkDelete").disabled = !n || !document.getElementById("hkDelete").dataset.ok;
     const all = document.getElementById("hkAll");
@@ -967,28 +991,67 @@ function hkSync() {
     all.indeterminate = inSel > 0 && inSel < hkFiltered.length;
 }
 
+// What would happen to one movie (mirrors the server's checks; the server decides).
+function hkPlan(m, mode, custom, repeat) {
+    const p = {m, date: "", note: "", skip: false};
+    const skip = why => Object.assign(p, {skip: true, note: why});
+    if (!m.tmdb_id) return skip("keine TMDB-ID");
+    if (m.cycle && m.cycle.lb_status === "pending") return skip("wartet schon auf Übertragung");
+    if (m.lb_sent && !repeat) return skip("schon übertragen");
+    if (mode === "custom") p.date = new Date(custom + "T12:00:00").toLocaleDateString("de-DE");
+    else if (mode === "today") p.date = new Date().toLocaleDateString("de-DE");
+    else if (m.last_played) p.date = day(m.last_played);
+    else return skip("kein Jellyfin-Datum");
+    if (m.lb_sent) p.note = "Rewatch";
+    return p;
+}
+
+function hkPlanTable(plan, rating, extras = {}) {
+    const bits = [extras.like ? "♥" : "", extras.tags && extras.tags.length ? "Tags: " + extras.tags.join(", ") : "",
+        extras.review ? "Review" : ""].filter(Boolean).join(" · ");
+    const rows = plan.map(p => `<tr class="${p.skip ? "skip" : ""}">
+<td>${esc(p.m.title)}${p.m.year ? ` <span class="year">${p.m.year}</span>` : ""}</td>
+<td>${p.skip ? "—" : `<span class="stars">${stars(rating)}</span>`}${!p.skip && bits ? ` <span class="meta">${esc(bits)}</span>` : ""}</td>
+<td>${p.skip ? "—" : esc(p.date)}</td>
+<td class="note">${esc(p.note)}</td></tr>`).join("");
+    return `<div class="scroll"><table class="plan"><thead><tr><th>Film</th><th>Bewertung</th><th>Datum</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
 async function hkTransfer(btn) {
     const mode = document.getElementById("hkDate").value;
     const date = document.getElementById("hkDay").value;
-    if (mode === "custom" && !date) { alert("Bitte ein Datum wählen."); return; }
-    const n = hkSel.size, r = Number(document.getElementById("hkRating").value);
-    if (!await askConfirm(`${n} Film(e) mit ${stars(r)} ins Letterboxd-Tagebuch eintragen?\n\n` +
-        "Die Übertragung läuft langsam im Hintergrund (ein Film etwa alle 30 Sekunden), " +
-        "damit Letterboxd nicht drosselt.", {title: "In Letterboxd übertragen?", ok: "Übertragen", cancel: "Abbrechen"})) return;
+    if (mode === "custom" && !date) { await askInfo("Bitte ein Datum wählen."); return; }
+    const r = Number(document.getElementById("hkRating").value);
+    const repeat = document.getElementById("hkRepeat").checked;
+    const like = document.getElementById("hkLike").checked;
+    const tags = document.getElementById("hkTags").value.split(",").map(t => t.trim()).filter(Boolean);
+    const review = hkSel.size === 1 ? document.getElementById("hkReview").value.trim() : "";
+    const plan = hkMovies.filter(m => hkSel.has(m.id)).map(m => hkPlan(m, mode, date, repeat));
+    const n = plan.filter(p => !p.skip).length, skipped = plan.length - n;
+    const table = hkPlanTable(plan, r, {like, tags, review});
+    if (!n) {
+        await askInfo("Keiner der ausgewählten Filme kann übertragen werden.", {title: "Nichts zu übertragen", html: table});
+        return;
+    }
+    if (!await askConfirm(
+        `${n} Film(e) werden ins Letterboxd-Tagebuch eingetragen` +
+        (skipped ? `, ${skipped} übersprungen` : "") + ".\n" +
+        "Die Übertragung läuft im Hintergrund, etwa ein Film alle 30 Sekunden, damit Letterboxd nicht drosselt.",
+        {title: "In Letterboxd übertragen?", ok: "Übertragen", cancel: "Abbrechen", html: table})) return;
     markBusy(btn, true);
     try {
         const res = await postJSON(`${ROOT}/api/housekeeper/transfer`, {
-            ids: [...hkSel], rating: r, date_mode: mode, date: date || null,
-            repeat: document.getElementById("hkRepeat").checked});
-        let msg = `${res.queued} Film(e) vorgemerkt.`;
-        if (res.skipped.length) msg += `\n\nÜbersprungen:\n` +
-            res.skipped.slice(0, 15).map(s => `• ${s.title || s.id}: ${s.reason}`).join("\n") +
-            (res.skipped.length > 15 ? `\n… und ${res.skipped.length - 15} weitere` : "");
-        alert(msg);
+            ids: [...hkSel], rating: r, date_mode: mode, date: date || null, repeat,
+            like, tags, review: review || null});
+        const list = res.skipped.length
+            ? `<div class="scroll"><table class="plan"><tbody>${res.skipped.map(s =>
+                `<tr class="skip"><td>${esc(s.title || s.id)}</td><td class="note">${esc(s.reason)}</td></tr>`).join("")}</tbody></table></div>` : "";
+        await askInfo(`${res.queued} Film(e) vorgemerkt.` + (res.skipped.length ? `\nÜbersprungen: ${res.skipped.length}` : ""),
+            {title: "Vorgemerkt", html: list});
         hkSel.clear();
         await hkLoad();
     } catch (e) {
-        if (e.message !== "login") alert("Fehler: " + e.message);
+        if (e.message !== "login") await askInfo("Fehler: " + e.message);
     }
     markBusy(btn, false);
     hkSync();
@@ -1014,11 +1077,11 @@ async function hkDelete(btn) {
         if (noExcl.length) msg += `\n\nNicht auf der Exclusion-Liste gefunden, bitte in Radarr prüfen:\n` +
             noExcl.map(r => "• " + r.title).join("\n");
         if (bad.length) msg += `\n\nFehlgeschlagen:\n` + bad.map(r => `• ${r.title || r.id}: ${r.error}`).join("\n");
-        alert(msg);
+        await askInfo(msg);
         res.results.filter(r => r.status !== "error").forEach(r => hkSel.delete(r.id));
         await hkLoad();
     } catch (e) {
-        if (e.message !== "login") { document.getElementById("hkDialog").close(); alert("Fehler: " + e.message); }
+        if (e.message !== "login") { document.getElementById("hkDialog").close(); await askInfo("Fehler: " + e.message); }
     }
     markBusy(btn, false);
 }
@@ -1039,7 +1102,7 @@ async function hkQueue() {
 
 async function hkRetry(btn) {
     markBusy(btn, true);
-    try { await postJSON(`${ROOT}/api/housekeeper/retry-failed`); } catch (e) { alert("Fehler: " + e.message); }
+    try { await postJSON(`${ROOT}/api/housekeeper/retry-failed`); } catch (e) { await askInfo("Fehler: " + e.message); }
     hkLoad();
 }
 

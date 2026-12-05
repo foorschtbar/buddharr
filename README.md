@@ -244,12 +244,16 @@ For a single Jellyfin user and movies only. It needs the Jellyfin API
 2. A movie that turns *watched* (or is played again) opens a cycle with a
    grace period of `WATCHED_GRACE_MINUTES` (default 5). Marking it unwatched
    again inside that window cancels the cycle.
-3. Afterwards the Telegram bot asks for a rating (½ to 5 stars, or skip) and
-   then "Delete movie?". Deleting needs a second confirmation. Unanswered
-   questions stay open; nothing happens on its own.
-4. A rating is queued for Letterboxd with the day you marked the movie as
-   watched as diary date. A film you already logged is entered as a rewatch.
-   The delete question never waits for Letterboxd.
+3. Afterwards the Telegram bot asks for a rating (½ to 5 stars, or skip). After
+   a rating it offers optional extras for the Letterboxd entry: tap **♥ Liken**
+   and/or write a normal message to the bot, which becomes the **review text**
+   (the latest message counts). **Fertig** continues; if you do not answer, the
+   step finishes by itself after 15 minutes and the rating is sent as it is.
+   Then comes "Delete movie?"; deleting needs a second confirmation. Other
+   unanswered questions stay open; nothing happens on its own.
+4. The rating (with like and review) is queued for Letterboxd with the day you
+   marked the movie as watched as diary date. A film you already logged is
+   entered as a rewatch. The delete question never waits for Letterboxd.
 5. Delete = Radarr `DELETE /movie/{id}?deleteFiles=true&addImportExclusion=true`.
    Buddharr checks the TMDB id first, verifies the movie is on the exclusion
    list afterwards and then tells Jellyfin to drop the item.
@@ -301,7 +305,9 @@ bot sends you a note and the Housekeeper tab offers *Retry*.
 - **Housekeeper tab:** all movies with their Jellyfin and Letterboxd state,
   filters, checkboxes. *In Letterboxd übertragen* queues the selection with a
   rating and a date (Jellyfin's last played date, today or a custom day), which
-  also backfills movies you watched earlier; the queue sends one film about
+  also backfills movies you watched earlier. Optional: ♥ like, tags and, for a
+  single movie, a review text. The confirmation lists every film with its
+  rating and diary date; the queue sends one film about
   every 30 seconds. *Aus Radarr löschen* asks for confirmation and deletes
   like the Telegram flow does (files and import exclusion).
 - **Logbuch tab:** one list for Trailer and Housekeeper events (what was sent

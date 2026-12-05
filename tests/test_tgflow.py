@@ -193,7 +193,12 @@ def test_rate_then_keep(db, tg):
     ev = asked(db, tg)
     tap(f"r:{ev.id}:7", 101)
     db.refresh(ev)
-    assert ev.state == "asked_delete" and ev.rating == 7 and ev.lb_status == "pending"
+    # the rating is held back until the extras step is finished
+    assert ev.state == "asked_extras" and ev.rating == 7 and ev.lb_status == "none"
+    assert [d for _, d in tg.edits[-1][3][0]] == [f"l:{ev.id}", f"f:{ev.id}"]
+    tap(f"f:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.state == "asked_delete" and ev.lb_status == "pending"
     _, _, text, kb = tg.edits[-1]
     assert "3,5 ★" in text and "löschen?" in text
     assert [d for _, d in kb[0]] == [f"d:{ev.id}:y", f"d:{ev.id}:n"]
@@ -243,7 +248,7 @@ def test_repeated_or_out_of_order_taps_change_nothing(db, tg):
     tap(f"r:{ev.id}:9", 101)                      # second rating
     tap(f"c:{ev.id}:y", 101)                      # confirm without asking
     db.refresh(ev)
-    assert ev.rating == 7 and ev.state == "asked_delete" and len(tg.edits) == edits
+    assert ev.rating == 7 and ev.state == "asked_extras" and len(tg.edits) == edits
     assert [t for _, t in tg.answers[-2:]] == ["Bereits erledigt", "Bereits erledigt"]
 
 
@@ -287,11 +292,13 @@ def test_half_star_labels():
 def test_logbook_records_the_conversation(db, tg):
     ev = asked(db, tg)
     tap(f"r:{ev.id}:8", 101)
+    tap(f"f:{ev.id}", 101)
     tap(f"d:{ev.id}:n", 101)
     texts = [e.text for e in db.scalars(select(EventLog).order_by(EventLog.id))]
     assert texts == [
         "Dune: Rating-Frage gesendet",
         "Dune: du hast 4 ★ gewählt",
+        "Dune: Rating für Letterboxd vorgemerkt",
         "Dune: „Löschen?“ beantwortet mit Behalten",
     ]
     assert all(e.source == "telegram" for e in db.scalars(select(EventLog)))
@@ -484,3 +491,95 @@ def test_unverifiable_exclusion_is_not_an_error(db, tg, rd):
     db.refresh(ev)
     assert ev.state == "deleted"
     assert "Exclusion-Liste" in tg.edits[-1][2] and "⚠️" not in tg.edits[-1][2]
+
+
+# --- extras step: like, review text, timeout ------------------------------
+
+def message(text, chat=CHAT):
+    tgflow.handle_update({"update_id": 1, "message": {"message_id": 7, "text": text, "chat": {"id": int(chat)}}})
+
+
+def in_extras(db, tg):
+    ev = asked(db, tg)
+    tap(f"r:{ev.id}:8", 101)
+    db.refresh(ev)
+    assert ev.state == "asked_extras"
+    return ev
+
+
+def test_like_toggles_and_is_kept_with_the_entry(db, tg):
+    ev = in_extras(db, tg)
+    tap(f"l:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.lb_like is True and "Geliked" in tg.edits[-1][3][0][0][0]
+    tap(f"l:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.lb_like is False
+    tap(f"l:{ev.id}", 101)
+    tap(f"f:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.lb_like is True and ev.lb_status == "pending" and "♥" in tg.edits[-1][2]
+
+
+def test_a_plain_message_becomes_the_review_text(db, tg):
+    ev = in_extras(db, tg)
+    message("  Starker Film, tolles Ende.  ")
+    db.refresh(ev)
+    assert ev.lb_review == "Starker Film, tolles Ende." and ev.state == "asked_extras"
+    assert "Starker Film" in tg.edits[-1][2] and tg.edits[-1][1] == 101
+    message("Besser: ganz anders formuliert")            # the latest text wins
+    db.refresh(ev)
+    assert ev.lb_review.startswith("Besser")
+    tap(f"f:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.lb_status == "pending" and "Review" in tg.edits[-1][2]
+    log = " ".join(r.text for r in db.scalars(select(EventLog)))
+    assert "Starker Film" not in log                      # the text itself is not logged
+
+
+def test_messages_from_other_chats_commands_and_wrong_state_are_ignored(db, tg):
+    ev = asked(db, tg)                                    # still asking for the rating
+    message("hallo")
+    db.refresh(ev)
+    assert ev.lb_review is None
+    tap(f"r:{ev.id}:8", 101)
+    message("fremd", chat="777")
+    message("/start")
+    message("")
+    db.refresh(ev)
+    assert ev.lb_review is None
+
+
+def test_long_review_is_cut(db, tg):
+    ev = in_extras(db, tg)
+    message("x" * 9000)
+    db.refresh(ev)
+    assert len(ev.lb_review) == tgflow.MAX_REVIEW_CHARS
+
+
+def test_extras_buttons_only_work_in_the_extras_state(db, tg):
+    ev = asked(db, tg)
+    n = len(tg.edits)
+    tap(f"l:{ev.id}", 101)
+    tap(f"f:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.state == "asked_rating" and len(tg.edits) == n and ev.lb_status == "none"
+
+
+def test_unanswered_extras_finish_by_themselves(db, tg):
+    ev = in_extras(db, tg)
+    assert tgflow.finish_stale_extras() == 0              # not stale yet
+    ev.updated_at = datetime.utcnow() - tgflow.EXTRAS_TIMEOUT - timedelta(minutes=1)
+    db.commit()
+    assert tgflow.finish_stale_extras() == 1
+    db.refresh(ev)
+    assert ev.state == "asked_delete" and ev.lb_status == "pending" and ev.rating == 8
+    assert "löschen?" in tg.edits[-1][2]
+    assert tgflow.finish_stale_extras() == 0
+
+
+def test_skipping_the_rating_has_no_extras_step(db, tg):
+    ev = asked(db, tg)
+    tap(f"s:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.state == "asked_delete"
