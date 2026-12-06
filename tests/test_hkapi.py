@@ -272,3 +272,10 @@ def test_ui_version_is_a_stable_fingerprint_of_the_template():
     assert main.UI_VERSION == hashlib.sha1(src).hexdigest()[:10]
     assert main.ui_version() == {"version": main.UI_VERSION}
     assert 'const UI_VERSION = "{{ ui_version }}"' in src.decode()
+
+
+def test_radarr_link_base_prefers_the_public_url(monkeypatch):
+    monkeypatch.setenv("RADARR_URL", "http://radarr:7878/radarr")
+    assert hkapi.radarr_web_url() == "http://radarr:7878/radarr"
+    monkeypatch.setenv("RADARR_PUBLIC_URL", "https://r.example.com/radarr/")
+    assert hkapi.radarr_web_url() == "https://r.example.com/radarr"

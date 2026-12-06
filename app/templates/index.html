@@ -254,9 +254,9 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <div class="toolbar" style="margin-top:12px">
 <label class="datesel">Rating
 <select id="hkRating">
-<option value="0">no rating (just watched)</option><option value="1">½</option><option value="2">★</option><option value="3">★½</option>
+<option value="0" selected>no rating (just watched)</option><option value="1">½</option><option value="2">★</option><option value="3">★½</option>
 <option value="4">★★</option><option value="5">★★½</option><option value="6">★★★</option>
-<option value="7">★★★½</option><option value="8" selected>★★★★</option><option value="9">★★★★½</option>
+<option value="7">★★★½</option><option value="8">★★★★</option><option value="9">★★★★½</option>
 <option value="10">★★★★★</option>
 </select></label>
 <label class="datesel">Date
@@ -999,6 +999,7 @@ async function hkLoad(silent) {
         if (silent && !changed) { hkQueue(); return; }
         hkMovies = data.movies;
         hkJf = data.jellyfin_url || "";
+        hkRadarr = data.radarr_url || "";
         const chip = (ok, name) => `<span class="chip ${ok ? "on" : "off"}">${name}: ${ok ? "active" : "not configured"}</span>`;
         document.getElementById("hkChips").innerHTML =
             chip(data.housekeeper, "Jellyfin") + chip(data.radarr, "Radarr") + chip(data.letterboxd, "Letterboxd");
@@ -1016,8 +1017,12 @@ async function hkLoad(silent) {
     }
 }
 
+let hkRadarr = "";
+
 function hkLinks(m) {
     const out = [];
+    if (hkRadarr && m.tmdb_id && m.arr_id)
+        out.push(`<a href="${esc(hkRadarr)}/movie/${m.tmdb_id}" target="_blank" rel="noopener">Radarr ↗</a>`);
     if (hkJf && m.jf_item_id)
         out.push(`<a href="${esc(hkJf)}/web/index.html#!/details?id=${encodeURIComponent(m.jf_item_id)}" target="_blank" rel="noopener">Jellyfin ↗</a>`);
     if (m.tmdb_id)
@@ -1167,7 +1172,7 @@ function hkRate(id) {
     if (!m) return;
     rtId = id;
     document.getElementById("rtTitle").textContent = m.title + (m.year ? ` (${m.year})` : "");
-    document.getElementById("rtRating").value = String(m.cycle && m.cycle.rating ? m.cycle.rating : 8);
+    document.getElementById("rtRating").value = "0";   // default: no rating
     document.getElementById("rtDate").value = m.last_played ? "jellyfin" : "today";
     document.getElementById("rtDay").hidden = true;
     document.getElementById("rtDay").value = "";

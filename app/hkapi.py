@@ -31,6 +31,13 @@ def jellyfin_web_url() -> str:
             or os.environ.get("JELLYFIN_URL", "").strip()).rstrip("/")
 
 
+def radarr_web_url() -> str:
+    """Base URL a browser can open for Radarr (``RADARR_PUBLIC_URL``, else
+    ``RADARR_URL``, often container-internal)."""
+    return (os.environ.get("RADARR_PUBLIC_URL", "").strip()
+            or os.environ.get("RADARR_URL", "").strip()).rstrip("/")
+
+
 def _iso(dt):
     return dt.isoformat() if dt else None
 
@@ -78,6 +85,7 @@ def movies():
             out.append({
                 "id": m.id, "title": m.title, "year": m.year, "tmdb_id": m.tmdb_id,
                 "jf_item_id": m.jf_item_id,
+                "arr_id": m.arr_id,
                 "known": m.jf_played is not None,
                 "played": bool(m.jf_played),
                 "last_played": _iso(m.jf_last_played),
@@ -93,6 +101,7 @@ def movies():
         return {
             "movies": out,
             "jellyfin_url": jellyfin_web_url(),
+            "radarr_url": radarr_web_url(),
             "radarr": radarr.radarr_configured(),
             "letterboxd": letterboxd.configured(),
             "telegram": telegram.configured(),
