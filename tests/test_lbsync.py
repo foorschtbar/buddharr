@@ -101,12 +101,17 @@ def test_rewatch_when_we_sent_this_movie_before(db, lb):
     assert lb.calls[0][3] is True
 
 
-def test_skipped_unrated_and_failed_entries_are_never_sent(db, lb):
+def test_skipped_failed_and_sent_entries_are_never_sent(db, lb):
     pending(db, tmdb=1, status="skipped", rating=None)
-    pending(db, tmdb=2, status="pending", rating=None)
     pending(db, tmdb=3, status="failed")
     pending(db, tmdb=4, status="sent")
     assert lbsync.process_pending() == 0 and lb.calls == []
+
+
+def test_an_unrated_pending_entry_is_logged_without_rating(db, lb):
+    pending(db, tmdb=2, status="pending", rating=None)
+    assert lbsync.process_pending() == 1
+    assert lb.calls[0][1] is None
 
 
 def test_a_cached_film_id_saves_the_lookup(db, lb):
@@ -205,3 +210,28 @@ def test_like_review_and_tags_are_passed_and_logged(db, lb):
     log = db.scalars(select(EventLog)).one()
     assert "♥" in log.detail and "review 8 chars" in log.detail and "Tags:" in log.detail
     assert "Sehr gut" not in log.detail
+
+
+def test_finished_telegram_message_shows_the_outcome(db, lb, monkeypatch):
+    edits = []
+    monkeypatch.setattr(telegram, "edit_message",
+                        lambda c, mid, t, k=None: edits.append((c, mid, t, k)))
+    pending(db, tg_chat_id="42", tg_message_id=9, tg_text="Film 603 · 3.5 ★\n✅ Kept.")
+    assert lbsync.process_pending() == 1
+    assert edits == [("42", 9, "Film 603 · 3.5 ★\n✅ Kept.\nLetterboxd: ✓ rating sent.", [])]
+
+
+def test_open_question_is_not_edited_when_sent(db, lb, monkeypatch):
+    edits = []
+    monkeypatch.setattr(telegram, "edit_message", lambda *a, **k: edits.append(a))
+    pending(db, tg_chat_id="42", tg_message_id=9)       # no tg_text: still asking
+    assert lbsync.process_pending() == 1 and edits == []
+
+
+def test_final_failure_updates_the_message_instead_of_a_new_one(db, lb, monkeypatch):
+    edits = []
+    monkeypatch.setattr(telegram, "edit_message", lambda c, mid, t, k=None: edits.append(t))
+    pending(db, tg_chat_id="42", tg_message_id=9, tg_text="Film 603 · 3.5 ★\n✅ Kept.")
+    lb.error = ("log", err("client", msg="not on Letterboxd"))
+    lbsync.process_pending()
+    assert edits and edits[0].endswith("⚠️ could not be transferred.") and lb.notes == []

@@ -25,7 +25,7 @@ def db(monkeypatch):
     Session = sessionmaker(bind=engine, autoflush=False)
     monkeypatch.setattr(housekeeper, "SessionLocal", Session)
     monkeypatch.setattr(eventlog, "SessionLocal", Session)
-    monkeypatch.setenv("WATCHED_GRACE_MINUTES", "5")
+    monkeypatch.setenv("WATCHED_GRACE_SECONDS", "300")
     monkeypatch.setenv("JELLYFIN_USER_ID", "user-1")
     session = Session()
     yield session

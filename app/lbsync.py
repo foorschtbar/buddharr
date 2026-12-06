@@ -1,6 +1,6 @@
-"""Housekeeper, Letterboxd part: send the ratings that Telegram collected.
+"""Housekeeper, Letterboxd part: send the diary entries that Telegram collected.
 
-A rating waits in ``watch_events`` with ``lb_status='pending'``. Each
+A rating (or, when the rating was skipped, a diary entry without one) waits in ``watch_events`` with ``lb_status='pending'``. Each
 Housekeeper tick sends at most one (every call counts against Letterboxd's
 tight rate limit):
 
@@ -68,7 +68,6 @@ def _next_pending(db, now):
         select(WatchEvent)
         .where(
             WatchEvent.lb_status == "pending",
-            WatchEvent.rating.is_not(None),
             (WatchEvent.lb_next_try.is_(None)) | (WatchEvent.lb_next_try <= now),
         )
         .order_by(WatchEvent.id)
@@ -128,10 +127,13 @@ def process_pending() -> int:
             ev.lb_rewatch = rewatch
             ev.lb_error = None
             ev.lb_next_try = None
+            update = _final_update(ev)
             log_event(
                 "housekeeper", "letterboxd",
-                f"{ev.title}: rating sent to Letterboxd",
-                detail=f"POST /log-entries → 200 · {_stars(snap['rating'])} ★ · "
+                f"{ev.title}: " + ("rating" if snap["rating"] is not None else "watch")
+                + " sent to Letterboxd",
+                detail=f"POST /log-entries → 200 · "
+                       f"{_stars(snap['rating']) + ' ★' if snap['rating'] is not None else 'no rating'} · "
                        f"diaryDate {day} · rewatch={str(rewatch).lower()}"
                        + _extras_detail(snap),
                 tmdb_id=ev.tmdb_id, title=ev.title, db=db,
@@ -139,7 +141,27 @@ def process_pending() -> int:
             db.commit()
         finally:
             db.close()
+    _push_update(update)
     return 1
+
+
+def _final_update(ev):
+    """``(chat, message_id, text)`` to refresh the Telegram message with the
+    Letterboxd outcome, or ``None`` while that message is still a question."""
+    from . import tgflow  # lazy: tgflow imports this package's housekeeper
+    if not (ev.tg_chat_id and ev.tg_message_id and ev.tg_text and telegram.configured()):
+        return None
+    return ev.tg_chat_id, ev.tg_message_id, ev.tg_text + tgflow.lb_line(ev)
+
+
+def _push_update(update) -> None:
+    if update is None:
+        return
+    chat, message_id, text = update
+    try:
+        telegram.edit_message(chat, message_id, text, [])  # [] = no buttons
+    except telegram.TelegramError as exc:
+        logger.warning("Could not update the Telegram message: %s", exc)
 
 
 def _record_failure(snap: dict, film_id, exc: "letterboxd.LetterboxdError") -> None:
@@ -187,10 +209,13 @@ def _record_failure(snap: dict, film_id, exc: "letterboxd.LetterboxdError") -> N
                 detail = str(exc)
                 notify = f"⚠️ Letterboxd: the rating for {title} could not be transferred ({exc})."
 
+            update = _final_update(ev) if ev.lb_status == "failed" else None
             log_event("housekeeper", "letterboxd", text, status=status, detail=detail,
                       tmdb_id=ev.tmdb_id, title=title, db=db)
             db.commit()
         finally:
             db.close()
-    if notify:
+    if update:  # the finished message shows the failure itself
+        _push_update(update)
+    elif notify:
         _notify(notify)

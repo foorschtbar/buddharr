@@ -9,11 +9,11 @@ import os
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from . import housekeeper, letterboxd, radarr, tgflow
+from . import housekeeper, jellyfin, letterboxd, radarr, telegram, tgflow
 from .database import SessionLocal
 from .eventlog import log_event
 from .models import Movie, WatchEvent
@@ -37,13 +37,20 @@ def _iso(dt):
 
 class TransferRequest(BaseModel):
     ids: list[int]
-    rating: int                      # half stars 1..10
+    rating: Optional[int] = None     # half stars 1..10; None/0 = no rating, just "watched"
     date_mode: str = "jellyfin"      # jellyfin | today | custom
     date: Optional[str] = None       # YYYY-MM-DD for custom
     repeat: bool = False             # also log movies already sent (as rewatch)
     like: bool = False               # heart
     tags: list[str] = []
     review: Optional[str] = None     # only for a single movie
+
+
+class AskRequest(BaseModel):
+    ids: list[int]
+    date_mode: str = "jellyfin"      # jellyfin | today | custom
+    date: Optional[str] = None       # YYYY-MM-DD for custom
+    repeat: bool = False             # also ask for movies already sent (rewatch)
 
 
 class IdsRequest(BaseModel):
@@ -88,10 +95,27 @@ def movies():
             "jellyfin_url": jellyfin_web_url(),
             "radarr": radarr.radarr_configured(),
             "letterboxd": letterboxd.configured(),
+            "telegram": telegram.configured(),
             "housekeeper": housekeeper.configured(),
         }
     finally:
         db.close()
+
+
+@router.get("/api/cover/{movie_id}")
+def cover(movie_id: int):
+    """The Jellyfin poster of a movie, small, for the lists. Needs the login
+    like every /api route; browsers cache it for a day."""
+    db = SessionLocal()
+    try:
+        item_id = db.scalar(select(Movie.jf_item_id).where(Movie.id == movie_id))
+    finally:
+        db.close()
+    image = jellyfin.get_cover(item_id, width=160) if item_id else None
+    if not image:
+        raise HTTPException(status_code=404, detail="No cover")
+    return Response(image, media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/api/housekeeper/queue")
@@ -123,7 +147,8 @@ def _parse_day(text: str) -> datetime:
 
 @router.post("/api/housekeeper/transfer")
 def transfer(req: TransferRequest):
-    if not 1 <= req.rating <= 10:
+    rating = req.rating or None
+    if rating is not None and not 1 <= rating <= 10:
         raise HTTPException(status_code=400, detail="Rating must be 0.5 to 5 stars")
     if req.date_mode not in ("jellyfin", "today", "custom"):
         raise HTTPException(status_code=400, detail="Unbekannter Datumsmodus")
@@ -175,14 +200,14 @@ def transfer(req: TransferRequest):
                     movie_id=m.id, arr_id=m.arr_id, tmdb_id=m.tmdb_id,
                     title=m.title, year=m.year, jellyfin_item_id=m.jf_item_id,
                     watched_at=day, due_at=now, jf_last_played=m.jf_last_played,
-                    state="imported", rating=req.rating, lb_status="pending",
+                    state="imported", rating=rating, lb_status="pending",
                     lb_like=req.like or None, lb_review=review,
                     lb_tags=",".join(tags) or None,
                 ))
                 log_event(
                     "housekeeper", "letterboxd",
                     f"{m.title}: queued for Letterboxd manually",
-                    detail=f"UI · {req.rating / 2:g} ★ · date {day:%Y-%m-%d} ({req.date_mode})"
+                    detail=f"UI · {f'{rating / 2:g} ★' if rating else 'no rating'} · date {day:%Y-%m-%d} ({req.date_mode})"
                            + (" · ♥" if req.like else "")
                            + (f" · review {len(review)} chars" if review else "")
                            + (f" · Tags: {', '.join(tags)}" if tags else ""),
@@ -195,6 +220,75 @@ def transfer(req: TransferRequest):
             raise
         finally:
             db.close()
+    return {"queued": queued, "skipped": skipped}
+
+
+@router.post("/api/housekeeper/ask")
+def ask_via_telegram(req: AskRequest):
+    """Start the Telegram rating flow for movies watched in the past: a ``due``
+    cycle dated with the watch day, which the Housekeeper asks about on its
+    next tick (rating, extras, then the usual Letterboxd entry)."""
+    if req.date_mode not in ("jellyfin", "today", "custom"):
+        raise HTTPException(status_code=400, detail="Unbekannter Datumsmodus")
+    if not telegram.configured():
+        raise HTTPException(status_code=400, detail="Telegram is not configured")
+    custom = _parse_day(req.date) if req.date_mode == "custom" else None
+    if custom and custom > datetime.utcnow():
+        raise HTTPException(status_code=400, detail="Das Datum liegt in der Zukunft")
+
+    queued, skipped = 0, []
+    with housekeeper._lock:
+        db = SessionLocal()
+        try:
+            now = datetime.utcnow()
+            for movie_id in dict.fromkeys(req.ids):
+                m = db.get(Movie, movie_id)
+                if m is None or m.kind != "movie":
+                    skipped.append({"id": movie_id, "reason": "not found"})
+                    continue
+                if not m.tmdb_id:
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "no TMDB ID"})
+                    continue
+                if db.scalar(select(WatchEvent.id).where(
+                        WatchEvent.tmdb_id == m.tmdb_id,
+                        (WatchEvent.state.in_(housekeeper.OPEN_STATES))
+                        | (WatchEvent.lb_status == "pending"))):
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "already in progress"})
+                    continue
+                if not req.repeat and db.scalar(select(WatchEvent.id).where(
+                        WatchEvent.tmdb_id == m.tmdb_id, WatchEvent.lb_status == "sent")):
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "already transferred"})
+                    continue
+                if req.date_mode == "custom":
+                    day = custom
+                elif req.date_mode == "jellyfin" and m.jf_last_played:
+                    day = m.jf_last_played
+                elif req.date_mode == "jellyfin":
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "no Jellyfin date"})
+                    continue
+                else:
+                    day = now
+                db.add(WatchEvent(
+                    movie_id=m.id, arr_id=m.arr_id, tmdb_id=m.tmdb_id,
+                    title=m.title, year=m.year, jellyfin_item_id=m.jf_item_id,
+                    watched_at=day, due_at=now, jf_last_played=m.jf_last_played,
+                    state="due", lb_status="none",
+                ))
+                log_event(
+                    "housekeeper", "telegram",
+                    f"{m.title}: rating question started manually",
+                    detail=f"UI · date {day:%Y-%m-%d} ({req.date_mode})",
+                    tmdb_id=m.tmdb_id, title=m.title, db=db,
+                )
+                queued += 1
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    if queued:
+        housekeeper.wake()  # ask right away, not at the next 30 s tick
     return {"queued": queued, "skipped": skipped}
 
 

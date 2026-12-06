@@ -33,7 +33,8 @@ import os
 import re
 import threading
 import time
-from datetime import timedelta
+from datetime import timedelta, timezone
+from types import SimpleNamespace
 from typing import NamedTuple
 
 from sqlalchemy import select
@@ -49,6 +50,7 @@ logger = logging.getLogger("app.tgflow")
 # (e.g. Telegram was configured weeks after the movie was watched).
 MAX_ASK_AGE = timedelta(days=14)
 MAX_SENDS_PER_TICK = 3
+ASYNC_DELETE = True
 # A cycle stuck in "deleting" (crash mid-delete) is looked at after this long.
 STUCK_DELETE_AFTER = timedelta(minutes=10)
 
@@ -89,9 +91,16 @@ def _half_label(i: int) -> str:
     return f"{whole}½" if half else str(whole)
 
 
+def _star_label(i: int) -> str:
+    """½, ★, ★½, ★★, … ★★★★★ for 1..10 half stars."""
+    whole, half = divmod(i, 2)
+    return "★" * whole + ("½" if half else "")
+
+
 def rating_keyboard(cycle_id: int):
-    stars = [(_half_label(i), f"r:{cycle_id}:{i}") for i in range(1, 11)]
-    return [stars[:5], stars[5:], [("Skip", f"s:{cycle_id}")]]
+    stars = [(_star_label(i), f"r:{cycle_id}:{i}") for i in range(1, 11)]
+    rows = [stars[i:i + 2] for i in range(0, 10, 2)]
+    return rows + [[("Skip rating →", f"s:{cycle_id}")]]
 
 
 def delete_keyboard(cycle_id: int):
@@ -102,8 +111,13 @@ def confirm_keyboard(cycle_id: int):
     return [[("Yes, delete it", f"c:{cycle_id}:y"), ("Cancel", f"c:{cycle_id}:n")]]
 
 
+def _watched_day(ev) -> str:
+    """The watch day (container timezone, the diary date), e.g. 15.03.2026."""
+    return ev.watched_at.replace(tzinfo=timezone.utc).astimezone().strftime("%d.%m.%Y")
+
+
 def _ask_rating_text(ev) -> str:
-    return f"🎬 {_title(ev)} – watched.\nRating?"
+    return f"🎬 {_title(ev)} – watched on {_watched_day(ev)}.\nRating?"
 
 
 def _summary(ev) -> str:
@@ -155,6 +169,24 @@ def _final_text(ev, line: str) -> str:
     return f"{_summary(ev)}\n{line}"
 
 
+def lb_line(ev) -> str:
+    """The Letterboxd status line for a finished message ('' when nothing is
+    queued or sent)."""
+    what = "rating" if ev.rating is not None else "diary entry"
+    return {
+        "pending": f"\nLetterboxd: the {what} is queued.",
+        "sent": f"\nLetterboxd: ✓ {what} sent.",
+        "failed": "\nLetterboxd: ⚠️ could not be transferred.",
+    }.get(ev.lb_status, "")
+
+
+def _finished(ev, line: str) -> str:
+    """Text of a finished message. The part without the Letterboxd line is
+    kept in ``ev.tg_text`` for the later update."""
+    ev.tg_text = _final_text(ev, line)
+    return ev.tg_text + lb_line(ev)
+
+
 def parse_callback(data: str):
     """``(action, cycle_id, arg)`` or ``None`` for anything we did not send."""
     m = _CALLBACK_RE.match(data or "")
@@ -165,27 +197,44 @@ def parse_callback(data: str):
 
 # --- sending the questions -------------------------------------------------
 
+def _send_question(ev, chat) -> dict:
+    """The rating question, as a photo message with the Jellyfin cover when
+    there is one; plain text otherwise (also if Telegram rejects the image)."""
+    text, keyboard = _ask_rating_text(ev), rating_keyboard(ev.id)
+    cover = jellyfin.get_cover(ev.jellyfin_item_id)
+    if cover:
+        try:
+            return telegram.send_photo(chat, cover, text, keyboard)
+        except telegram.TelegramError as exc:
+            if exc.retry_after:
+                raise
+            logger.warning("Telegram: cover not accepted, sending text only: %s", exc)
+    return telegram.send_message(chat, text, keyboard)
+
+
 def send_due_questions() -> int:
     """Ask about cycles whose grace period is over. Returns how many were
-    sent. Called from the Housekeeper tick; a no-op without Telegram."""
+    sent. Called from the Housekeeper tick; a no-op without Telegram.
+
+    The lock is only held for the database work: fetching the cover and
+    sending can take seconds, and button taps must not wait for that."""
     if not telegram.configured():
         return 0
     chat = telegram.chat_id()
-    sent = 0
     with housekeeper._lock:
         db = SessionLocal()
         try:
             now = housekeeper._now()
-            due = list(
-                db.scalars(
-                    select(WatchEvent)
-                    .where(WatchEvent.state == "due")
-                    .order_by(WatchEvent.id)
-                    .limit(MAX_SENDS_PER_TICK)
-                )
-            )
-            for ev in due:
-                if ev.watched_at < now - MAX_ASK_AGE:
+            due = []
+            for ev in db.scalars(
+                select(WatchEvent)
+                .where(WatchEvent.state == "due")
+                .order_by(WatchEvent.id)
+                .limit(MAX_SENDS_PER_TICK)
+            ):
+                # due_at, not watched_at: a cycle started by hand for an old watch
+                # is asked at once, however long ago the film was seen
+                if ev.due_at < now - MAX_ASK_AGE:
                     ev.state = "cancelled"
                     log_event(
                         "housekeeper", "telegram",
@@ -196,15 +245,30 @@ def send_due_questions() -> int:
                     )
                     db.commit()
                     continue
-                try:
-                    msg = telegram.send_message(
-                        chat, _ask_rating_text(ev), rating_keyboard(ev.id)
-                    )
-                except telegram.TelegramError as exc:
-                    housekeeper._warn_once("tg-send", "Telegram send failed: %s", exc)
-                    if exc.retry_after:
-                        break
-                    continue
+                due.append(SimpleNamespace(
+                    id=ev.id, title=ev.title, year=ev.year, watched_at=ev.watched_at,
+                    jellyfin_item_id=ev.jellyfin_item_id))
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    sent = 0
+    for snap in due:
+        try:
+            msg = _send_question(snap, chat)   # network, deliberately outside the lock
+        except telegram.TelegramError as exc:
+            housekeeper._warn_once("tg-send", "Telegram send failed: %s", exc)
+            if exc.retry_after:
+                break
+            continue
+        with housekeeper._lock:
+            db = SessionLocal()
+            try:
+                ev = db.get(WatchEvent, snap.id)
+                if ev is None or ev.state != "due":
+                    continue  # changed while sending; nothing to record
                 ev.state = "asked_rating"
                 ev.tg_chat_id = chat
                 ev.tg_message_id = msg.get("message_id")
@@ -215,13 +279,13 @@ def send_due_questions() -> int:
                     tmdb_id=ev.tmdb_id, title=ev.title, db=db,
                 )
                 db.commit()  # right away: a later failure must not re-send
-                sent += 1
-                time.sleep(1)  # stay well below Telegram's per-chat rate limit
-        except Exception:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                db.close()
+        sent += 1
+        time.sleep(1)  # stay well below Telegram's per-chat rate limit
     return sent
 
 
@@ -263,9 +327,10 @@ def _apply(db, ev, action: str, arg):
                  f"callback r:{cid}:{ev.rating}")
             return Reply(_extras_text(ev), extras_keyboard(cid, False), _rating_text(ev.rating))
         ev.rating = None
-        ev.lb_status = "skipped"
+        ev.lb_status = "pending"   # still logged in the diary, just without stars
         ev.state = "asked_delete"
-        _log(db, ev, f"{ev.title}: rating skipped", f"callback s:{cid}")
+        _log(db, ev, f"{ev.title}: rating skipped, diary entry without rating queued",
+             f"callback s:{cid}")
         return Reply(_ask_delete_text(ev), delete_keyboard(cid), _rating_text(ev.rating))
 
     if action == "l" and ev.state == "asked_extras":
@@ -284,7 +349,7 @@ def _apply(db, ev, action: str, arg):
             ev.state = "kept"
             _log(db, ev, f"{ev.title}: “Delete?” answered with Keep",
                  f"callback d:{cid}:n")
-            return Reply(_final_text(ev, "✅ Kept."), [], "Kept")
+            return Reply(_finished(ev, "✅ Kept."), [], "Kept")
         ev.state = "confirm_delete"
         _log(db, ev, f"{ev.title}: delete requested, confirmation follows",
              f"callback d:{cid}:y")
@@ -317,8 +382,15 @@ def handle_callback(cb: dict) -> None:
         return
     action, cycle_id, arg = parsed
 
+    # Stop the button's spinner at once when the lock is busy (the Housekeeper
+    # may be mid-tick): the tap has arrived, the message follows.
+    answered = False
+    if not housekeeper._lock.acquire(timeout=0.5):
+        _answer(cb_id, "⏳")
+        answered = True
+        housekeeper._lock.acquire()
     outcome = None
-    with housekeeper._lock:
+    try:
         db = SessionLocal()
         try:
             ev = db.get(WatchEvent, cycle_id)
@@ -330,22 +402,44 @@ def handle_callback(cb: dict) -> None:
             raise
         finally:
             db.close()
+    finally:
+        housekeeper._lock.release()
 
     # Network calls happen outside the lock, after the state is committed.
     if outcome is None:
-        _answer(cb_id, "Bereits erledigt")
+        if not answered:
+            _answer(cb_id, "Bereits erledigt")
         return
-    _answer(cb_id, outcome.toast)
+    if not answered:
+        _answer(cb_id, outcome.toast)
     _edit(chat, msg.get("message_id"), outcome.text, outcome.keyboard)
     if outcome.delete:
-        _run_delete(cycle_id, chat, msg.get("message_id"))
+        if ASYNC_DELETE:  # a slow delete (big file on a NAS) must not block the next taps
+            threading.Thread(target=_run_delete, args=(cycle_id, chat, msg.get("message_id")),
+                             name="tg-delete", daemon=True).start()
+        else:
+            _run_delete(cycle_id, chat, msg.get("message_id"))
 
 
 def _edit(chat, message_id, text, keyboard) -> None:
+    """Update the question message. A dropped connection is retried (editing
+    is idempotent); if the message still cannot be edited, the new text goes
+    out as a fresh message so the next question is never lost."""
+    exc = None
+    for attempt in range(3):
+        try:
+            telegram.edit_message(chat, message_id, text, keyboard)
+            return
+        except telegram.TelegramError as e:
+            exc = e
+            if e.code is not None:  # Telegram answered and said no: retrying will not help
+                break
+            time.sleep(1.5)
+    logger.warning("Telegram: could not update message: %s", exc)
     try:
-        telegram.edit_message(chat, message_id, text, keyboard)
-    except telegram.TelegramError as exc:
-        logger.warning("Telegram: could not update message: %s", exc)
+        telegram.send_message(chat, text, keyboard or None)
+    except telegram.TelegramError as e:
+        logger.warning("Telegram: could not send the follow-up either: %s", e)
 
 
 def _answer(cb_id, text) -> None:
@@ -451,10 +545,20 @@ def _execute_delete(snap: dict) -> dict:
 
     # The parameter name for the exclusion differs between Radarr versions, so
     # do not trust it blindly: look the movie up on the exclusion list.
-    try:
-        on_list = (tmdb in radarr.exclusion_tmdb_ids()) if tmdb else None
-    except Exception:  # noqa: BLE001 - unknown, not an error
-        on_list = None
+    # Radarr may write the exclusion slightly after the DELETE returns, so
+    # re-check a few times before calling it missing.
+    on_list = None
+    if tmdb:
+        for attempt in range(4):
+            try:
+                on_list = tmdb in radarr.exclusion_tmdb_ids()
+            except Exception:  # noqa: BLE001 - unknown, not an error
+                on_list = None
+                break
+            if on_list:
+                break
+            if attempt < 3:
+                time.sleep(1.5)
 
     jf_ok = jellyfin.notify_media_deleted(snap.get("jellyfin_path"))
     return {
@@ -471,9 +575,7 @@ def _deleted_text(ev, gone: bool, exclusion=None) -> str:
     if exclusion is False:
         line = ("🗑 Deleted (Radarr).\n⚠️ Not found on the exclusion list, "
                 "please check Radarr.")
-    if ev.rating is not None and ev.lb_status == "pending":
-        line += "\nLetterboxd: the rating is queued."
-    return _final_text(ev, line)
+    return _finished(ev, line)
 
 
 def _finish_delete(db, ev, result: dict):

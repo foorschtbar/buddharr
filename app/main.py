@@ -134,6 +134,7 @@ def _ensure_schema():
         }
         for column, ddl in (
             ("lb_like", "BOOLEAN"), ("lb_review", "TEXT"), ("lb_tags", "TEXT"),
+            ("tg_text", "TEXT"),
         ):
             if have and column not in have:
                 conn.exec_driver_sql(f"ALTER TABLE watch_events ADD COLUMN {column} {ddl}")

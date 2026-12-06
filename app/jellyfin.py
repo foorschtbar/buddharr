@@ -37,6 +37,24 @@ def _headers() -> dict:
     return {"Authorization": f'MediaBrowser Token="{_api_key()}"'}
 
 
+def get_cover(item_id, width: int = 600) -> bytes | None:
+    """The item's primary image (poster) as JPEG bytes, or ``None`` when there
+    is none or Jellyfin cannot be reached."""
+    if not (item_id and jellyfin_configured()):
+        return None
+    try:
+        resp = requests.get(
+            f"{_base_url()}/Items/{item_id}/Images/Primary",
+            params={"maxWidth": width, "quality": 90},
+            headers=_headers(), timeout=15,
+        )
+    except requests.RequestException:
+        return None
+    if resp.status_code != 200 or not resp.content:
+        return None
+    return resp.content
+
+
 def _load_index():
     resp = requests.get(
         f"{_base_url()}/Items",

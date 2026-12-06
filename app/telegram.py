@@ -4,6 +4,7 @@ The bot token is part of every request URL, so error text is scrubbed:
 ``requests`` exceptions quote the URL, and that must never reach the logs
 or the logbook.
 """
+import json
 import logging
 import os
 
@@ -40,11 +41,18 @@ def _redact(text: str) -> str:
     return text.replace(token, "<token>") if token else text
 
 
-def _call(method: str, payload: dict, timeout: float = 15):
+def _call(method: str, payload: dict, timeout: float = 15, files=None):
     try:
-        resp = requests.post(
-            f"{API}/bot{_token()}/{method}", json=payload, timeout=timeout
-        )
+        if files:  # multipart: fields as form data, reply_markup as JSON text
+            data = {k: (json.dumps(v) if isinstance(v, (dict, list)) else v)
+                    for k, v in payload.items()}
+            resp = requests.post(
+                f"{API}/bot{_token()}/{method}", data=data, files=files, timeout=timeout
+            )
+        else:
+            resp = requests.post(
+                f"{API}/bot{_token()}/{method}", json=payload, timeout=timeout
+            )
     except requests.RequestException as exc:
         # ``from None``: the chained exception would carry the URL again.
         raise TelegramError(_redact(f"{type(exc).__name__}: {exc}")) from None
@@ -79,13 +87,29 @@ def send_message(chat, text: str, keyboard=None) -> dict:
     return _call("sendMessage", payload)
 
 
+def send_photo(chat, photo: bytes, caption: str, keyboard=None) -> dict:
+    """Send an image with ``caption`` (uploaded, so Telegram needs no access to
+    the image's origin)."""
+    payload = {"chat_id": chat, "caption": caption}
+    if keyboard:
+        payload["reply_markup"] = _markup(keyboard)
+    return _call("sendPhoto", payload, timeout=30, files={"photo": ("cover.jpg", photo)})
+
+
 def edit_message(chat, message_id: int, text: str, keyboard=None) -> None:
-    """Edit a message. ``keyboard=None`` keeps the buttons, ``[]`` removes them."""
+    """Edit a message (the caption, if it is a photo). ``keyboard=None`` keeps
+    the buttons, ``[]`` removes them."""
     payload = {"chat_id": chat, "message_id": message_id, "text": text}
     if keyboard is not None:
         payload["reply_markup"] = _markup(keyboard)
     try:
-        _call("editMessageText", payload)
+        try:
+            _call("editMessageText", payload)
+        except TelegramError as exc:
+            if "no text in the message" not in str(exc):
+                raise
+            payload["caption"] = payload.pop("text")
+            _call("editMessageCaption", payload)
     except TelegramError as exc:
         if "message is not modified" in str(exc):
             return

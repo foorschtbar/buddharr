@@ -242,7 +242,7 @@ For a single Jellyfin user and movies only. It needs the Jellyfin API
    it react immediately (see below). The first time a movie is seen only its
    state is recorded, so your existing history never triggers anything.
 2. A movie that turns *watched* (or is played again) opens a cycle with a
-   grace period of `WATCHED_GRACE_MINUTES` (default 5). Marking it unwatched
+   grace period of `WATCHED_GRACE_SECONDS` (default 30). Marking it unwatched
    again inside that window cancels the cycle.
 3. Afterwards the Telegram bot asks for a rating (½ to 5 stars, or skip). After
    a rating it offers optional extras for the Letterboxd entry: tap **♥ Like**
@@ -252,8 +252,9 @@ For a single Jellyfin user and movies only. It needs the Jellyfin API
    Then comes "Delete movie?"; deleting needs a second confirmation. Other
    unanswered questions stay open; nothing happens on its own.
 4. The rating (with like and review) is queued for Letterboxd with the day you
-   marked the movie as watched as diary date. A film you already logged is
-   entered as a rewatch. The delete question never waits for Letterboxd.
+   marked the movie as watched as diary date. If you skip the rating, a diary
+   entry without stars is queued instead. A film you already logged is entered
+   as a rewatch. The delete question never waits for Letterboxd.
 5. Delete = Radarr `DELETE /movie/{id}?deleteFiles=true&addImportExclusion=true`.
    Buddharr checks the TMDB id first, verifies the movie is on the exclusion
    list afterwards and then tells Jellyfin to drop the item.
@@ -384,7 +385,7 @@ hit. `false` = TMDB only.
 auto-fetched from Radarr. `0` disables the scheduler (the manual
 *Fetch from Radarr* button still works). No effect without the Radarr API.
 
-`WATCHED_GRACE_MINUTES` (default `5`) and `WATCHED_POLL_SECONDS` (default
+`WATCHED_GRACE_SECONDS` (default `30`) and `WATCHED_POLL_SECONDS` (default
 `300`, minimum 30) tune the [Housekeeper](#housekeeper).
 
 `LOG_LEVEL` (default `INFO`) controls log verbosity. Trailer downloads,

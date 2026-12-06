@@ -301,17 +301,19 @@ def film_relationship(film_id: str) -> dict:
     return data.get("relationship", data)
 
 
-def log_entry(film_id: str, half_stars: int, watched_on, rewatch: bool,
+def log_entry(film_id: str, half_stars: int | None, watched_on, rewatch: bool,
               like: bool = False, review: str | None = None, tags=None) -> str:
-    """Create a diary entry. ``half_stars`` is 1..10, ``watched_on`` a date.
+    """Create a diary entry. ``half_stars`` is 1..10, or ``None`` for a diary
+    entry without a rating; ``watched_on`` a date.
     Optional: ``like`` (heart), ``review`` text and a list of ``tags``."""
-    if not 1 <= half_stars <= 10:
+    if half_stars is not None and not 1 <= half_stars <= 10:
         raise LetterboxdError("Rating outside 0.5 to 5", kind="client")
     body = {
         "filmId": film_id,
-        "rating": half_stars / 2,
         "diaryDetails": {"diaryDate": watched_on.isoformat(), "rewatch": bool(rewatch)},
     }
+    if half_stars is not None:
+        body["rating"] = half_stars / 2
     if like:
         body["like"] = True
     if review and review.strip():

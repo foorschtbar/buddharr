@@ -100,6 +100,8 @@ td:last-child, th:last-child { width: 1%; white-space: nowrap; text-align: right
 tbody tr:hover { background: var(--panel-2); }
 input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
 
+.movie-cell { display: flex; gap: 10px; align-items: flex-start; }
+.cover { width: 42px; height: 63px; object-fit: cover; border-radius: 3px; flex: none; background: var(--panel-2); }
 .title { font-weight: 600; }
 .year { color: var(--muted); font-weight: 400; }
 .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
@@ -226,7 +228,7 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <div class="toolbar" style="margin-top:12px">
 <label class="datesel">Rating
 <select id="hkRating">
-<option value="1">½</option><option value="2">★</option><option value="3">★½</option>
+<option value="0">no rating (just watched)</option><option value="1">½</option><option value="2">★</option><option value="3">★½</option>
 <option value="4">★★</option><option value="5">★★½</option><option value="6">★★★</option>
 <option value="7">★★★½</option><option value="8" selected>★★★★</option><option value="9">★★★★½</option>
 <option value="10">★★★★★</option>
@@ -243,6 +245,7 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <input type="text" id="hkTags" placeholder="Tags, comma separated" style="width:170px" aria-label="Tags">
 <input type="text" id="hkReview" placeholder="Review (single movie only)" style="width:210px" aria-label="Review" disabled>
 <span class="toolbar" style="margin-left:auto">
+<button id="hkAsk" onclick="hkAsk(this)" disabled title="The bot asks for the rating in Telegram; the diary date is taken from the date setting">Ask in Telegram (<span class="hkn">0</span>)</button>
 <button id="hkSend" class="primary" onclick="hkTransfer(this)" disabled>Transfer to Letterboxd (<span class="hkn">0</span>)</button>
 <button id="hkDelete" class="danger" onclick="hkAskDelete()" disabled>Delete from Radarr (<span class="hkn">0</span>)</button>
 </span>
@@ -361,11 +364,16 @@ This cannot be undone.</p>
   data-release-date="{{ movie.release_date.strftime('%Y-%m-%d') if movie.release_date else '' }}">
 <td><input type="checkbox" class="rowsel" value="{{ movie.id }}" onchange="updateSel()" aria-label="Select {{ movie.title }}"></td>
 <td>
+<div class="movie-cell">
+{%- if movie.kind == "movie" and movie.jf_item_id %}<img class="cover" loading="lazy" alt="" src="{{ root_path }}/api/cover/{{ movie.id }}" onerror="this.remove()">{% endif %}
+<div>
 <span class="title">{{ movie.title }}</span>{% if movie.year %} <span class="year">{{ movie.year }}</span>{% endif %}{% if movie.kind == "series" %} <span class="badge series">Series</span>{% endif %}
 <div class="meta">TMDB {{ movie.tmdb_id or "—" }}
 {%- if movie.kind == "series" %} · TVDB {{ movie.tvdb_id or "—" }}{% endif %}
 {%- if movie.radarr_file_added %} · Imported {{ movie.radarr_file_added.strftime("%Y-%m-%d") }}{% endif %}
 {%- if movie.release_date %} · Release {{ movie.release_date.strftime("%Y-%m-%d") }}{% endif %}
+</div>
+</div>
 </div>
 </td>
 <td>
@@ -905,6 +913,7 @@ async function hkLoad(silent) {
         document.getElementById("hkChips").innerHTML =
             chip(data.housekeeper, "Jellyfin") + chip(data.radarr, "Radarr") + chip(data.letterboxd, "Letterboxd");
         document.getElementById("hkSend").dataset.ok = data.letterboxd ? "1" : "";
+        document.getElementById("hkAsk").dataset.ok = data.telegram ? "1" : "";
         document.getElementById("hkDelete").dataset.ok = data.radarr ? "1" : "";
         const keep = new Set(hkMovies.map(m => m.id));
         hkSel = new Set([...hkSel].filter(id => keep.has(id)));
@@ -952,9 +961,9 @@ function hkRender(reset, more) {
             : `<span class="dot ${m.played ? "played" : ""}"></span>${m.played ? "watched" : "not watched"}`;
         return `<tr>
 <td><input type="checkbox" class="hksel" value="${m.id}" ${hkSel.has(m.id) ? "checked" : ""} onchange="hkPick(this)" aria-label="Select ${esc(m.title)}"></td>
-<td><span class="title">${esc(m.title)}</span>${m.year ? ` <span class="year">${m.year}</span>` : ""}
+<td><div class="movie-cell">${m.jf_item_id ? `<img class="cover" loading="lazy" alt="" src="${ROOT}/api/cover/${m.id}" onerror="this.remove()">` : ""}<div><span class="title">${esc(m.title)}</span>${m.year ? ` <span class="year">${m.year}</span>` : ""}
 <div class="meta">TMDB ${m.tmdb_id || "—"}${m.imported ? " · imported " + day(m.imported) : ""}</div>
-<div class="meta links">${hkLinks(m)}</div></td>
+<div class="meta links">${hkLinks(m)}</div></div></div></td>
 <td>${jf}${m.last_played ? `<div class="meta">last ${when(m.last_played)}</div>` : ""}</td>
 <td>${lbCell}${rating}${err}</td>
 <td>${c ? esc(HK_STATE[c.state] || c.state) + `<div class="meta">${when(c.watched_at)}</div>` : "—"}</td>
@@ -984,6 +993,7 @@ function hkSync() {
     rv.disabled = n !== 1;
     if (n !== 1) rv.value = "";
     document.getElementById("hkSend").disabled = !n || !document.getElementById("hkSend").dataset.ok;
+    document.getElementById("hkAsk").disabled = !n || !document.getElementById("hkAsk").dataset.ok;
     document.getElementById("hkDelete").disabled = !n || !document.getElementById("hkDelete").dataset.ok;
     const all = document.getElementById("hkAll");
     const inSel = hkFiltered.filter(m => hkSel.has(m.id)).length;
@@ -1011,7 +1021,7 @@ function hkPlanTable(plan, rating, extras = {}) {
         extras.review ? "Review" : ""].filter(Boolean).join(" · ");
     const rows = plan.map(p => `<tr class="${p.skip ? "skip" : ""}">
 <td>${esc(p.m.title)}${p.m.year ? ` <span class="year">${p.m.year}</span>` : ""}</td>
-<td>${p.skip ? "—" : `<span class="stars">${stars(rating)}</span>`}${!p.skip && bits ? ` <span class="meta">${esc(bits)}</span>` : ""}</td>
+<td>${p.skip ? "—" : `<span class="stars">${stars(rating) || "no rating"}</span>`}${!p.skip && bits ? ` <span class="meta">${esc(bits)}</span>` : ""}</td>
 <td>${p.skip ? "—" : esc(p.date)}</td>
 <td class="note">${esc(p.note)}</td></tr>`).join("");
     return `<div class="scroll"><table class="plan"><thead><tr><th>Movie</th><th>Rating</th><th>Date</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
@@ -1041,13 +1051,46 @@ async function hkTransfer(btn) {
     markBusy(btn, true);
     try {
         const res = await postJSON(`${ROOT}/api/housekeeper/transfer`, {
-            ids: [...hkSel], rating: r, date_mode: mode, date: date || null, repeat,
+            ids: [...hkSel], rating: r || null, date_mode: mode, date: date || null, repeat,
             like, tags, review: review || null});
         const list = res.skipped.length
             ? `<div class="scroll"><table class="plan"><tbody>${res.skipped.map(s =>
                 `<tr class="skip"><td>${esc(s.title || s.id)}</td><td class="note">${esc(s.reason)}</td></tr>`).join("")}</tbody></table></div>` : "";
         await askInfo(`${res.queued} movie(s) queued.` + (res.skipped.length ? `\nSkipped: ${res.skipped.length}` : ""),
             {title: "Queued", html: list});
+        hkSel.clear();
+        await hkLoad();
+    } catch (e) {
+        if (e.message !== "login") await askInfo("Error: " + e.message);
+    }
+    markBusy(btn, false);
+    hkSync();
+}
+
+async function hkAsk(btn) {
+    const mode = document.getElementById("hkDate").value;
+    const date = document.getElementById("hkDay").value;
+    if (mode === "custom" && !date) { await askInfo("Please pick a date."); return; }
+    const repeat = document.getElementById("hkRepeat").checked;
+    const plan = hkMovies.filter(m => hkSel.has(m.id)).map(m => {
+        const p = hkPlan(m, mode, date, repeat);
+        if (p.skip && p.note === "already waiting to transfer") p.note = "already in progress";
+        return p;
+    });
+    const n = plan.filter(p => !p.skip).length;
+    const rows = plan.map(p => `<tr class="${p.skip ? "skip" : ""}"><td>${esc(p.m.title)}${p.m.year ? ` <span class="year">${p.m.year}</span>` : ""}</td>
+<td>${p.skip ? "—" : esc(p.date)}</td><td class="note">${esc(p.note)}</td></tr>`).join("");
+    const table = `<div class="scroll"><table class="plan"><thead><tr><th>Movie</th><th>Date</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    if (!n) { await askInfo("None of the selected movies can be asked about.", {title: "Nothing to ask", html: table}); return; }
+    if (!await askConfirm(
+        `${n} movie(s): the bot asks for the rating in Telegram (at most 3 per Housekeeper tick). ` +
+        "The diary entry gets the date shown.",
+        {title: "Ask in Telegram?", ok: "Ask", cancel: "Cancel", html: table})) return;
+    markBusy(btn, true);
+    try {
+        const res = await postJSON(`${ROOT}/api/housekeeper/ask`, {ids: [...hkSel], date_mode: mode, date: date || null, repeat});
+        await askInfo(`${res.queued} question(s) started.` + (res.skipped.length ? `\nSkipped: ${res.skipped.length}` : ""),
+            {title: "Started"});
         hkSel.clear();
         await hkLoad();
     } catch (e) {

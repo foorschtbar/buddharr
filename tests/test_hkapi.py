@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app import eventlog, hkapi, housekeeper, letterboxd, radarr, tgflow
+from app import eventlog, hkapi, housekeeper, letterboxd, radarr, telegram, tgflow
 from app.database import Base
 from app.models import EventLog, Movie, WatchEvent
 
@@ -27,6 +27,7 @@ def db(monkeypatch):
     monkeypatch.setattr(letterboxd, "configured", lambda: True)
     monkeypatch.setattr(letterboxd, "blocked_for", lambda: 0)
     monkeypatch.setattr(radarr, "radarr_configured", lambda: True)
+    monkeypatch.setattr(telegram, "configured", lambda: True)
     s = Session()
     yield s
     s.close()
@@ -38,6 +39,36 @@ def movie(db, tmdb, played=True, last=NOW, **kw):
     db.add(m)
     db.commit()
     return m
+
+
+def test_ask_via_telegram_starts_a_due_cycle_with_the_old_date(db):
+    old = NOW - timedelta(days=400)
+    m = movie(db, 1, last=old)
+    out = hkapi.ask_via_telegram(hkapi.AskRequest(ids=[m.id]))
+    assert out["queued"] == 1 and out["skipped"] == []
+    (ev,) = db.scalars(select(WatchEvent)).all()
+    assert ev.state == "due" and ev.watched_at == old and ev.lb_status == "none"
+    # asking again while the question is open is refused
+    again = hkapi.ask_via_telegram(hkapi.AskRequest(ids=[m.id]))
+    assert again["queued"] == 0 and again["skipped"][0]["reason"] == "already in progress"
+
+
+def test_ask_via_telegram_skips_already_sent_unless_repeat(db):
+    m = movie(db, 2)
+    db.add(WatchEvent(movie_id=m.id, tmdb_id=2, title="x", watched_at=NOW, due_at=NOW,
+                      state="done", lb_status="sent", rating=8))
+    db.commit()
+    assert hkapi.ask_via_telegram(hkapi.AskRequest(ids=[m.id]))["queued"] == 0
+    assert hkapi.ask_via_telegram(hkapi.AskRequest(ids=[m.id], repeat=True))["queued"] == 1
+
+
+def test_transfer_without_rating_queues_a_plain_watch(db):
+    m = movie(db, 3)
+    assert hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=0))["queued"] == 1
+    (ev,) = db.scalars(select(WatchEvent)).all()
+    assert ev.rating is None and ev.lb_status == "pending"
+    with pytest.raises(HTTPException):
+        hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=11))
 
 
 def test_template_parses():
@@ -100,7 +131,7 @@ def test_transfer_skips_sent_pending_and_without_data(db):
 
 def test_transfer_validates_input(db, monkeypatch):
     m = movie(db, 1)
-    for bad in (0, 11):
+    for bad in (-1, 11):
         with pytest.raises(HTTPException):
             hkapi.transfer(hkapi.TransferRequest(ids=[m.id], rating=bad))
     monkeypatch.setattr(letterboxd, "configured", lambda: False)
@@ -195,3 +226,21 @@ def test_review_needs_exactly_one_movie(db):
     with pytest.raises(HTTPException):
         hkapi.transfer(hkapi.TransferRequest(ids=[a.id, b.id], rating=8, review="text"))
     assert hkapi.transfer(hkapi.TransferRequest(ids=[a.id, b.id], rating=8, like=True, tags=["x"]))["queued"] == 2
+
+
+def test_cover_is_proxied_from_jellyfin(db, monkeypatch):
+    m = movie(db, 5, jf_item_id="abc")
+    seen = []
+    monkeypatch.setattr(hkapi.jellyfin, "get_cover",
+                        lambda item, width=600: seen.append((item, width)) or b"JPEG")
+    res = hkapi.cover(m.id)
+    assert res.body == b"JPEG" and res.media_type == "image/jpeg" and seen == [("abc", 160)]
+    assert "max-age" in res.headers["cache-control"]
+
+
+def test_cover_404_without_jellyfin_item_or_image(db, monkeypatch):
+    m = movie(db, 6)
+    monkeypatch.setattr(hkapi.jellyfin, "get_cover", lambda *a, **k: None)
+    with pytest.raises(HTTPException) as info:
+        hkapi.cover(m.id)
+    assert info.value.status_code == 404

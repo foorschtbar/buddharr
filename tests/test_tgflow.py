@@ -26,6 +26,7 @@ def db(monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:SECRET-TOKEN")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", CHAT)
     monkeypatch.setattr(tgflow.time, "sleep", lambda s: None)
+    monkeypatch.setattr(tgflow, "ASYNC_DELETE", False)
     session = Session()
     yield session
     session.close()
@@ -152,10 +153,38 @@ def test_due_cycle_gets_the_rating_question(db, tg):
     assert ev.state == "asked_rating" and ev.tg_chat_id == CHAT and ev.tg_message_id == 101
     chat, text, kb = tg.sent[0]
     assert chat == CHAT and "Dune (2021)" in text and "Rating?" in text
+    assert "watched on " in text and str(datetime.utcnow().year) in text
     data = [d for row in kb for _, d in row]
     assert data == [f"r:{ev.id}:{i}" for i in range(1, 11)] + [f"s:{ev.id}"]
-    assert [l for l, _ in kb[0]] == ["½", "1", "1½", "2", "2½"]
-    assert [l for l, _ in kb[1]] == ["3", "3½", "4", "4½", "5"]
+    assert [l for l, _ in kb[0]] == ["½", "★"]
+    assert [l for l, _ in kb[1]] == ["★½", "★★"]
+    assert [l for l, _ in kb[4]] == ["★★★★½", "★★★★★"]
+
+
+def test_question_is_a_photo_with_the_jellyfin_cover(db, tg, monkeypatch):
+    photos = []
+    monkeypatch.setattr(tgflow.jellyfin, "get_cover", lambda item: b"JPEG")
+    monkeypatch.setattr(telegram, "send_photo",
+                        lambda chat, photo, caption, kb=None: photos.append((photo, caption, kb))
+                        or {"message_id": 7})
+    ev = add_cycle(db)
+    ev.state = "due"
+    db.commit()
+    assert tgflow.send_due_questions() == 1
+    assert photos and photos[0][0] == b"JPEG" and "Rating?" in photos[0][1] and not tg.sent
+    db.refresh(ev)
+    assert ev.tg_message_id == 7
+
+
+def test_question_falls_back_to_text_when_the_photo_is_rejected(db, tg, monkeypatch):
+    def boom(*a, **k):
+        raise telegram.TelegramError("Bad Request: wrong file")
+    monkeypatch.setattr(tgflow.jellyfin, "get_cover", lambda item: b"JPEG")
+    monkeypatch.setattr(telegram, "send_photo", boom)
+    ev = add_cycle(db)
+    ev.state = "due"
+    db.commit()
+    assert tgflow.send_due_questions() == 1 and len(tg.sent) == 1
 
 
 def test_nothing_is_sent_without_telegram_config(db, tg, monkeypatch):
@@ -182,6 +211,8 @@ def test_rate_limit_stops_the_batch(db, tg):
 
 def test_stale_due_cycle_is_dropped_without_asking(db, tg):
     ev = add_cycle(db, watched_at=datetime.utcnow() - timedelta(days=20))
+    ev.due_at = datetime.utcnow() - timedelta(days=20)
+    db.commit()
     assert tgflow.send_due_questions() == 0
     db.refresh(ev)
     assert ev.state == "cancelled" and tg.sent == []
@@ -213,7 +244,7 @@ def test_skip_rating_records_no_rating(db, tg):
     ev = asked(db, tg)
     tap(f"s:{ev.id}", 101)
     db.refresh(ev)
-    assert ev.state == "asked_delete" and ev.rating is None and ev.lb_status == "skipped"
+    assert ev.state == "asked_delete" and ev.rating is None and ev.lb_status == "pending"
     assert "no rating" in tg.edits[-1][2]
 
 
@@ -285,6 +316,7 @@ def test_parse_callback_only_accepts_our_own_format():
 
 def test_half_star_labels():
     assert [tgflow._half_label(i) for i in (1, 2, 3, 9, 10)] == ["½", "1", "1½", "4½", "5"]
+    assert [tgflow._star_label(i) for i in (1, 2, 3, 9, 10)] == ["½", "★", "★½", "★★★★½", "★★★★★"]
     assert tgflow._rating_text(None) == "no rating"
     assert tgflow._rating_text(9) == "4.5 ★"
 
@@ -336,6 +368,41 @@ def test_edit_ignores_message_is_not_modified(monkeypatch):
         raise telegram.TelegramError("Bad Request: message is not modified")
     monkeypatch.setattr(telegram, "_call", err)
     telegram.edit_message("1", 5, "same")           # must not raise
+
+
+def test_edit_falls_back_to_the_caption_for_photo_messages(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    calls = []
+    def call(method, payload, timeout=15, files=None):
+        calls.append((method, dict(payload)))
+        if method == "editMessageText":
+            raise telegram.TelegramError("Bad Request: there is no text in the message to edit")
+    monkeypatch.setattr(telegram, "_call", call)
+    telegram.edit_message("1", 5, "new", [])
+    assert [c[0] for c in calls] == ["editMessageText", "editMessageCaption"]
+    assert calls[1][1]["caption"] == "new" and "text" not in calls[1][1]
+
+
+def test_edit_retries_dropped_connections_then_sends_a_new_message(tg, monkeypatch):
+    attempts = []
+    def flaky(chat, mid, text, keyboard=None):
+        attempts.append(text)
+        raise telegram.TelegramError("ConnectionError: reset")
+    monkeypatch.setattr(telegram, "edit_message", flaky)
+    monkeypatch.setattr(tgflow.time, "sleep", lambda s: None)
+    tgflow._edit(CHAT, 5, "Delete movie?", [[("Delete", "d")]])
+    assert len(attempts) == 3
+    assert tg.sent[-1][1] == "Delete movie?"
+
+
+def test_edit_does_not_retry_when_telegram_refuses(tg, monkeypatch):
+    attempts = []
+    def refuse(chat, mid, text, keyboard=None):
+        attempts.append(1)
+        raise telegram.TelegramError("Bad Request: message can't be edited", code=400)
+    monkeypatch.setattr(telegram, "edit_message", refuse)
+    tgflow._edit(CHAT, 5, "x", None)
+    assert len(attempts) == 1
 
 
 def test_update_offset_roundtrip(db):

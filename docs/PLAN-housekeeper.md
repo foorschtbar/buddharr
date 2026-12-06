@@ -21,7 +21,7 @@ Karenzzeit noch gesehen, fragt Buddharr per Telegram:
 |---|---|
 | Umfang | nur Filme, nur ein Jellyfin-User, ein Telegram-Chat |
 | Erkennung | Jellyfin-Webhook **und** Polling |
-| Karenzzeit | `WATCHED_GRACE_MINUTES`, Default 5 |
+| Karenzzeit | `WATCHED_GRACE_SECONDS`, Default 30 |
 | Ablauf | erst Rating, dann Löschfrage, Löschen zweistufig bestätigt |
 | Unbeantwortet | Nachricht bleibt offen, keine Erinnerung |
 | Letterboxd | inoffizielle API (Client-ID/Secret aus der Android-App), eigenes Modul |
@@ -251,7 +251,7 @@ Eintrag, das Verhalten von `/film/{id}/me` nach dem Löschen eines Eintrags.
 
 ```env
 JELLYFIN_USER_ID=                 # oder JELLYFIN_USERNAME (wird aufgelöst)
-WATCHED_GRACE_MINUTES=5
+WATCHED_GRACE_SECONDS=30
 WATCHED_POLL_SECONDS=300
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=

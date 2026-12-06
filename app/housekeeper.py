@@ -63,8 +63,8 @@ def configured() -> bool:
     )
 
 
-def grace_minutes() -> float:
-    return max(0.0, _env_float("WATCHED_GRACE_MINUTES", 5.0))
+def grace_seconds() -> float:
+    return max(0.0, _env_float("WATCHED_GRACE_SECONDS", 30.0))
 
 
 def poll_seconds() -> float:
@@ -132,7 +132,7 @@ def observe_state(db, movie, state: dict, now=None, from_event=False) -> str:
         )
         if not (became_watched or replayed):
             return "noop"
-        minutes = grace_minutes()
+        seconds = grace_seconds()
         db.add(
             WatchEvent(
                 movie_id=movie.id,
@@ -143,7 +143,7 @@ def observe_state(db, movie, state: dict, now=None, from_event=False) -> str:
                 jellyfin_item_id=state.get("item_id"),
                 jellyfin_path=state.get("path"),
                 watched_at=now,
-                due_at=now + timedelta(minutes=minutes),
+                due_at=now + timedelta(seconds=seconds),
                 jf_last_played=last,
                 state="grace",
                 lb_status="none",
@@ -152,7 +152,7 @@ def observe_state(db, movie, state: dict, now=None, from_event=False) -> str:
         db.flush()  # sessions use autoflush=False: make the cycle queryable now
         log_event(
             "housekeeper", "jellyfin",
-            f"{movie.title} detected as watched in Jellyfin, grace period {minutes:g} min",
+            f"{movie.title} detected as watched in Jellyfin, grace period {seconds:g} s",
             detail=f"Played=true · {'played again' if replayed else 'newly watched'}"
                    f" · item {str(state.get('item_id'))[:8]}",
             tmdb_id=movie.tmdb_id, title=movie.title, db=db,
@@ -310,8 +310,8 @@ def _loop() -> None:
     from . import lbsync, tgflow  # lazy: both import this module
 
     logger.info(
-        "Housekeeper running: poll every %g s, grace %g min",
-        poll_seconds(), grace_minutes(),
+        "Housekeeper running: poll every %g s, grace %g s",
+        poll_seconds(), grace_seconds(),
     )
     time.sleep(20)  # let startup settle
     next_poll = 0.0
@@ -351,7 +351,16 @@ def _loop() -> None:
                     logger.info("Event log: pruned %d old entries", removed)
             except Exception as exc:  # noqa: BLE001
                 _warn_once("prune", "Event log prune failed: %s", exc)
-        time.sleep(TICK_SECONDS)
+        _wake.wait(TICK_SECONDS)   # or until wake() asks for an immediate tick
+        _wake.clear()
+
+
+_wake = threading.Event()
+
+
+def wake() -> None:
+    """Run the next Housekeeper tick now instead of after up to TICK_SECONDS."""
+    _wake.set()
 
 
 def start() -> None:

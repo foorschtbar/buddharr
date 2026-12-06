@@ -124,6 +124,9 @@ class WatchEvent(Base):
     rating = Column(Integer, nullable=True)
 
     tg_chat_id = Column(String, nullable=True)
+    # Final text of the Telegram message without the Letterboxd line, so that
+    # line can be updated once the diary entry is sent (or has failed).
+    tg_text = Column(Text, nullable=True)
     tg_message_id = Column(Integer, nullable=True)
 
     # none | pending | sent | failed | skipped
