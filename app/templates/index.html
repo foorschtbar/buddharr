@@ -200,7 +200,7 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <nav class="tabs" role="tablist">
 <button class="tab" data-tab="housekeeper" role="tab" onclick="showTab('housekeeper')">Housekeeper</button>
 <button class="tab" data-tab="trailer" role="tab" onclick="showTab('trailer')">Trailer</button>
-<button class="tab" data-tab="log" role="tab" onclick="showTab('log')">Logbuch</button>
+<button class="tab" data-tab="log" role="tab" onclick="showTab('log')">Logbook</button>
 </nav>
 
 <section id="tab-housekeeper" class="tabpanel" hidden>
@@ -208,43 +208,43 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <div class="chips" id="hkChips"></div>
 <div id="hkQueue" class="notice" hidden></div>
 <div class="toolbar" style="margin-top:14px">
-<input type="search" id="hkQ" placeholder="Titel oder TMDB-ID …" oninput="hkRender(true)">
+<input type="search" id="hkQ" placeholder="Title or TMDB ID …" oninput="hkRender(true)">
 <div class="filters">
-<label><input type="checkbox" class="hkw" value="played" checked onchange="hkRender(true)"> Gesehen</label>
-<label><input type="checkbox" class="hkw" value="unplayed" onchange="hkRender(true)"> Nicht gesehen</label>
+<label><input type="checkbox" class="hkw" value="played" checked onchange="hkRender(true)"> Watched</label>
+<label><input type="checkbox" class="hkw" value="unplayed" onchange="hkRender(true)"> Not watched</label>
 </div>
-<select id="hkLb" onchange="hkRender(true)" aria-label="Letterboxd-Status">
-<option value="">Letterboxd: alle</option>
-<option value="open">noch nicht übertragen</option>
-<option value="pending">wartet auf Übertragung</option>
-<option value="sent">übertragen</option>
-<option value="failed">fehlgeschlagen</option>
+<select id="hkLb" onchange="hkRender(true)" aria-label="Letterboxd status">
+<option value="">Letterboxd: all</option>
+<option value="open">not transferred yet</option>
+<option value="pending">waiting to transfer</option>
+<option value="sent">transferred</option>
+<option value="failed">failed</option>
 </select>
 <span id="hkCount" style="margin-left:auto;color:var(--muted);font-size:12px"></span>
-<button onclick="hkReload(this)" title="Liste neu laden">Neu laden</button>
+<button onclick="hkReload(this)" title="Reload the list">Reload</button>
 </div>
 <div class="toolbar" style="margin-top:12px">
-<label class="datesel">Bewertung
+<label class="datesel">Rating
 <select id="hkRating">
 <option value="1">½</option><option value="2">★</option><option value="3">★½</option>
 <option value="4">★★</option><option value="5">★★½</option><option value="6">★★★</option>
 <option value="7">★★★½</option><option value="8" selected>★★★★</option><option value="9">★★★★½</option>
 <option value="10">★★★★★</option>
 </select></label>
-<label class="datesel">Datum
+<label class="datesel">Date
 <select id="hkDate" onchange="document.getElementById('hkDay').hidden = this.value !== 'custom'">
-<option value="jellyfin">zuletzt gesehen (Jellyfin)</option>
-<option value="today">heute</option>
-<option value="custom">eigenes Datum …</option>
+<option value="jellyfin">last watched (Jellyfin)</option>
+<option value="today">today</option>
+<option value="custom">custom date …</option>
 </select></label>
-<input type="date" id="hkDay" hidden aria-label="Datum">
-<label class="datesel"><input type="checkbox" id="hkRepeat"> auch bereits übertragene (als Rewatch)</label>
+<input type="date" id="hkDay" hidden aria-label="Date">
+<label class="datesel"><input type="checkbox" id="hkRepeat"> also already transferred (as rewatch)</label>
 <label class="datesel"><input type="checkbox" id="hkLike"> ♥ Like</label>
-<input type="text" id="hkTags" placeholder="Tags, kommagetrennt" style="width:170px" aria-label="Tags">
-<input type="text" id="hkReview" placeholder="Review (nur bei einem Film)" style="width:210px" aria-label="Review" disabled>
+<input type="text" id="hkTags" placeholder="Tags, comma separated" style="width:170px" aria-label="Tags">
+<input type="text" id="hkReview" placeholder="Review (single movie only)" style="width:210px" aria-label="Review" disabled>
 <span class="toolbar" style="margin-left:auto">
-<button id="hkSend" class="primary" onclick="hkTransfer(this)" disabled>In Letterboxd übertragen (<span class="hkn">0</span>)</button>
-<button id="hkDelete" class="danger" onclick="hkAskDelete()" disabled>Aus Radarr löschen (<span class="hkn">0</span>)</button>
+<button id="hkSend" class="primary" onclick="hkTransfer(this)" disabled>Transfer to Letterboxd (<span class="hkn">0</span>)</button>
+<button id="hkDelete" class="danger" onclick="hkAskDelete()" disabled>Delete from Radarr (<span class="hkn">0</span>)</button>
 </span>
 </div>
 </div>
@@ -252,22 +252,22 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <div class="panel">
 <table>
 <thead><tr>
-<th><input type="checkbox" id="hkAll" onchange="hkToggleAll(this)" aria-label="Alle gefilterten auswählen"></th>
-<th>Film</th><th>Jellyfin</th><th>Letterboxd</th><th>Housekeeper</th>
+<th><input type="checkbox" id="hkAll" onchange="hkToggleAll(this)" aria-label="Select all filtered"></th>
+<th>Movie</th><th>Jellyfin</th><th>Letterboxd</th><th>Housekeeper</th>
 </tr></thead>
 <tbody id="hkBody"></tbody>
 </table>
-<div class="more"><button id="hkMore" onclick="hkRender(false, true)" hidden>Mehr anzeigen</button></div>
+<div class="more"><button id="hkMore" onclick="hkRender(false, true)" hidden>Show more</button></div>
 </div>
 
 <dialog id="hkDialog">
-<h2>Aus Radarr löschen?</h2>
-<p>Diese Filme werden samt Dateien aus Radarr entfernt und auf die Import-Exclusion-Liste gesetzt.
-Das lässt sich nicht rückgängig machen.</p>
+<h2>Delete from Radarr?</h2>
+<p>These movies are removed from Radarr together with their files and added to the import exclusion list.
+This cannot be undone.</p>
 <ul id="hkDelList"></ul>
 <div class="actions">
-<button onclick="document.getElementById('hkDialog').close()">Abbrechen</button>
-<button id="hkDelGo" class="destructive" onclick="hkDelete(this)">Endgültig löschen</button>
+<button onclick="document.getElementById('hkDialog').close()">Cancel</button>
+<button id="hkDelGo" class="destructive" onclick="hkDelete(this)">Delete permanently</button>
 </div>
 </dialog>
 </section>
@@ -420,22 +420,22 @@ Das lässt sich nicht rückgängig machen.</p>
 <div class="panel">
 <div class="toolbar" style="margin-bottom:10px">
 <div class="filters">
-<label><input type="radio" name="logf" value="" checked onchange="logReload()"> Alles</label>
+<label><input type="radio" name="logf" value="" checked onchange="logReload()"> All</label>
 <label><input type="radio" name="logf" value="housekeeper" onchange="logReload()"> Housekeeper</label>
 <label><input type="radio" name="logf" value="trailer" onchange="logReload()"> Trailer</label>
 </div>
-<select id="logSrc" onchange="logReload()" aria-label="Quelle">
-<option value="">Quelle: alle</option>
+<select id="logSrc" onchange="logReload()" aria-label="Source">
+<option value="">Source: all</option>
 <option value="letterboxd">Letterboxd</option><option value="telegram">Telegram</option>
 <option value="jellyfin">Jellyfin</option><option value="radarr">Radarr</option>
 <option value="trailer">Trailer</option>
 </select>
-<label class="datesel"><input type="checkbox" id="logProblems" onchange="logRender()"> nur Warnungen und Fehler</label>
+<label class="datesel"><input type="checkbox" id="logProblems" onchange="logRender()"> warnings and errors only</label>
 <span id="logCount" style="margin-left:auto;color:var(--muted);font-size:12px"></span>
-<button onclick="logReload()" title="Logbuch neu laden">Neu laden</button>
+<button onclick="logReload()" title="Reload the logbook">Reload</button>
 </div>
 <div id="logList"></div>
-<div class="more"><button id="logMore" onclick="logLoad(true)" hidden>Ältere laden</button></div>
+<div class="more"><button id="logMore" onclick="logLoad(true)" hidden>Load older</button></div>
 </div>
 </section>
 
@@ -827,7 +827,7 @@ function showTab(name) {
 
 // Modal replacement for window.confirm() / alert(). ``html`` is trusted markup
 // (callers escape); ``info`` shows a single OK button. Resolves true on OK.
-function askConfirm(message, {title = "Bestätigen", ok = "OK", cancel = "Cancel", danger = false, html = "", info = false} = {}) {
+function askConfirm(message, {title = "Confirm", ok = "OK", cancel = "Cancel", danger = false, html = "", info = false} = {}) {
     const dlg = document.getElementById("confirmDialog");
     const yes = document.getElementById("confirmYes"), no = document.getElementById("confirmNo");
     document.getElementById("confirmTitle").textContent = title;
@@ -848,14 +848,14 @@ function askConfirm(message, {title = "Bestätigen", ok = "OK", cancel = "Cancel
 }
 
 function askInfo(message, opts = {}) {
-    return askConfirm(message, {title: "Hinweis", info: true, ...opts});
+    return askConfirm(message, {title: "Notice", info: true, ...opts});
 }
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
     ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-const when = iso => iso ? new Date(iso + "Z").toLocaleString("de-DE",
+const when = iso => iso ? new Date(iso + "Z").toLocaleString("en-GB",
     {day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit"}) : "—";
-const day = iso => iso ? new Date(iso + "Z").toLocaleDateString("de-DE") : "—";
+const day = iso => iso ? new Date(iso + "Z").toLocaleDateString("en-GB") : "—";
 const stars = h => h ? "★".repeat(Math.floor(h / 2)) + (h % 2 ? "½" : "") : "";
 
 async function getJSON(url) {
@@ -875,12 +875,12 @@ async function postJSON(url, body) {
 
 // ---- housekeeper ---------------------------------------------------------
 let hkJf = "", hkMovies = [], hkFiltered = [], hkShown = 100, hkSel = new Set();
-const HK_STATE = {grace: "Karenzzeit", due: "gleich dran", asked_rating: "fragt nach Bewertung",
-    asked_extras: "fragt nach Review/Like",
-    asked_delete: "fragt nach Löschen", confirm_delete: "wartet auf Bestätigung",
-    deleting: "wird gelöscht", kept: "behalten", deleted: "gelöscht", cancelled: "verworfen",
-    imported: "manuell übertragen"};
-const LB_TEXT = {sent: "übertragen", pending: "wartet", failed: "fehlgeschlagen", none: "—", skipped: "—"};
+const HK_STATE = {grace: "grace period", due: "due now", asked_rating: "asking for rating",
+    asked_extras: "asking for review/like",
+    asked_delete: "asking to delete", confirm_delete: "waiting for confirmation",
+    deleting: "deleting", kept: "kept", deleted: "deleted", cancelled: "discarded",
+    imported: "transferred manually"};
+const LB_TEXT = {sent: "transferred", pending: "waiting", failed: "failed", none: "—", skipped: "—"};
 
 let hkSig = "";
 
@@ -901,7 +901,7 @@ async function hkLoad(silent) {
         if (silent && !changed) { hkQueue(); return; }
         hkMovies = data.movies;
         hkJf = data.jellyfin_url || "";
-        const chip = (ok, name) => `<span class="chip ${ok ? "on" : "off"}">${name}: ${ok ? "aktiv" : "nicht konfiguriert"}</span>`;
+        const chip = (ok, name) => `<span class="chip ${ok ? "on" : "off"}">${name}: ${ok ? "active" : "not configured"}</span>`;
         document.getElementById("hkChips").innerHTML =
             chip(data.housekeeper, "Jellyfin") + chip(data.radarr, "Radarr") + chip(data.letterboxd, "Letterboxd");
         document.getElementById("hkSend").dataset.ok = data.letterboxd ? "1" : "";
@@ -912,7 +912,7 @@ async function hkLoad(silent) {
         hkQueue();
     } catch (e) {
         if (!silent && e.message !== "login") document.getElementById("hkBody").innerHTML =
-            `<tr><td colspan="5" class="meta">Konnte die Liste nicht laden (${esc(e.message)}).</td></tr>`;
+            `<tr><td colspan="5" class="meta">Could not load the list (${esc(e.message)}).</td></tr>`;
     }
 }
 
@@ -943,25 +943,25 @@ function hkRender(reset, more) {
         && (!lb || hkLbKey(m) === lb));
     const rows = hkFiltered.slice(0, hkShown).map(m => {
         const c = m.cycle, key = hkLbKey(m);
-        const lbCell = key === "sent" ? `<span class="lb sent">übertragen</span>` : key === "pending"
-            ? `<span class="lb pending">wartet</span>` : key === "failed"
-            ? `<span class="lb failed">fehlgeschlagen</span>` : `<span class="lb none">—</span>`;
+        const lbCell = key === "sent" ? `<span class="lb sent">transferred</span>` : key === "pending"
+            ? `<span class="lb pending">waiting</span>` : key === "failed"
+            ? `<span class="lb failed">failed</span>` : `<span class="lb none">—</span>`;
         const rating = c && c.rating ? ` <span class="stars">${stars(c.rating)}</span>${c.like ? " ♥" : ""}${c.has_review ? " 📝" : ""}` : "";
         const err = c && c.lb_status === "failed" && c.lb_error ? `<div class="state-line err">${esc(c.lb_error)}</div>` : "";
-        const jf = !m.known ? `<span class="dot unknown"></span>unbekannt`
-            : `<span class="dot ${m.played ? "played" : ""}"></span>${m.played ? "gesehen" : "nicht gesehen"}`;
+        const jf = !m.known ? `<span class="dot unknown"></span>unknown`
+            : `<span class="dot ${m.played ? "played" : ""}"></span>${m.played ? "watched" : "not watched"}`;
         return `<tr>
-<td><input type="checkbox" class="hksel" value="${m.id}" ${hkSel.has(m.id) ? "checked" : ""} onchange="hkPick(this)" aria-label="${esc(m.title)} auswählen"></td>
+<td><input type="checkbox" class="hksel" value="${m.id}" ${hkSel.has(m.id) ? "checked" : ""} onchange="hkPick(this)" aria-label="Select ${esc(m.title)}"></td>
 <td><span class="title">${esc(m.title)}</span>${m.year ? ` <span class="year">${m.year}</span>` : ""}
-<div class="meta">TMDB ${m.tmdb_id || "—"}${m.imported ? " · importiert " + day(m.imported) : ""}</div>
+<div class="meta">TMDB ${m.tmdb_id || "—"}${m.imported ? " · imported " + day(m.imported) : ""}</div>
 <div class="meta links">${hkLinks(m)}</div></td>
-<td>${jf}${m.last_played ? `<div class="meta">zuletzt ${when(m.last_played)}</div>` : ""}</td>
+<td>${jf}${m.last_played ? `<div class="meta">last ${when(m.last_played)}</div>` : ""}</td>
 <td>${lbCell}${rating}${err}</td>
 <td>${c ? esc(HK_STATE[c.state] || c.state) + `<div class="meta">${when(c.watched_at)}</div>` : "—"}</td>
 </tr>`;
     });
     document.getElementById("hkBody").innerHTML = rows.join("") ||
-        `<tr><td colspan="5" class="meta">Keine Filme für diese Filter.</td></tr>`;
+        `<tr><td colspan="5" class="meta">No movies match these filters.</td></tr>`;
     document.getElementById("hkMore").hidden = hkFiltered.length <= hkShown;
     document.getElementById("hkCount").textContent = `${hkFiltered.length} / ${hkMovies.length}`;
     hkSync();
@@ -995,13 +995,13 @@ function hkSync() {
 function hkPlan(m, mode, custom, repeat) {
     const p = {m, date: "", note: "", skip: false};
     const skip = why => Object.assign(p, {skip: true, note: why});
-    if (!m.tmdb_id) return skip("keine TMDB-ID");
-    if (m.cycle && m.cycle.lb_status === "pending") return skip("wartet schon auf Übertragung");
-    if (m.lb_sent && !repeat) return skip("schon übertragen");
-    if (mode === "custom") p.date = new Date(custom + "T12:00:00").toLocaleDateString("de-DE");
-    else if (mode === "today") p.date = new Date().toLocaleDateString("de-DE");
+    if (!m.tmdb_id) return skip("no TMDB ID");
+    if (m.cycle && m.cycle.lb_status === "pending") return skip("already waiting to transfer");
+    if (m.lb_sent && !repeat) return skip("already transferred");
+    if (mode === "custom") p.date = new Date(custom + "T12:00:00").toLocaleDateString("en-GB");
+    else if (mode === "today") p.date = new Date().toLocaleDateString("en-GB");
     else if (m.last_played) p.date = day(m.last_played);
-    else return skip("kein Jellyfin-Datum");
+    else return skip("no Jellyfin date");
     if (m.lb_sent) p.note = "Rewatch";
     return p;
 }
@@ -1014,13 +1014,13 @@ function hkPlanTable(plan, rating, extras = {}) {
 <td>${p.skip ? "—" : `<span class="stars">${stars(rating)}</span>`}${!p.skip && bits ? ` <span class="meta">${esc(bits)}</span>` : ""}</td>
 <td>${p.skip ? "—" : esc(p.date)}</td>
 <td class="note">${esc(p.note)}</td></tr>`).join("");
-    return `<div class="scroll"><table class="plan"><thead><tr><th>Film</th><th>Bewertung</th><th>Datum</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    return `<div class="scroll"><table class="plan"><thead><tr><th>Movie</th><th>Rating</th><th>Date</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 async function hkTransfer(btn) {
     const mode = document.getElementById("hkDate").value;
     const date = document.getElementById("hkDay").value;
-    if (mode === "custom" && !date) { await askInfo("Bitte ein Datum wählen."); return; }
+    if (mode === "custom" && !date) { await askInfo("Please pick a date."); return; }
     const r = Number(document.getElementById("hkRating").value);
     const repeat = document.getElementById("hkRepeat").checked;
     const like = document.getElementById("hkLike").checked;
@@ -1030,14 +1030,14 @@ async function hkTransfer(btn) {
     const n = plan.filter(p => !p.skip).length, skipped = plan.length - n;
     const table = hkPlanTable(plan, r, {like, tags, review});
     if (!n) {
-        await askInfo("Keiner der ausgewählten Filme kann übertragen werden.", {title: "Nichts zu übertragen", html: table});
+        await askInfo("None of the selected movies can be transferred.", {title: "Nothing to transfer", html: table});
         return;
     }
     if (!await askConfirm(
-        `${n} Film(e) werden ins Letterboxd-Tagebuch eingetragen` +
-        (skipped ? `, ${skipped} übersprungen` : "") + ".\n" +
-        "Die Übertragung läuft im Hintergrund, etwa ein Film alle 30 Sekunden, damit Letterboxd nicht drosselt.",
-        {title: "In Letterboxd übertragen?", ok: "Übertragen", cancel: "Abbrechen", html: table})) return;
+        `${n} movie(s) will be added to your Letterboxd diary` +
+        (skipped ? `, ${skipped} skipped` : "") + ".\n" +
+        "The transfer runs in the background, about one movie every 30 seconds, so Letterboxd does not throttle.",
+        {title: "Transfer to Letterboxd?", ok: "Transfer", cancel: "Cancel", html: table})) return;
     markBusy(btn, true);
     try {
         const res = await postJSON(`${ROOT}/api/housekeeper/transfer`, {
@@ -1046,12 +1046,12 @@ async function hkTransfer(btn) {
         const list = res.skipped.length
             ? `<div class="scroll"><table class="plan"><tbody>${res.skipped.map(s =>
                 `<tr class="skip"><td>${esc(s.title || s.id)}</td><td class="note">${esc(s.reason)}</td></tr>`).join("")}</tbody></table></div>` : "";
-        await askInfo(`${res.queued} Film(e) vorgemerkt.` + (res.skipped.length ? `\nÜbersprungen: ${res.skipped.length}` : ""),
-            {title: "Vorgemerkt", html: list});
+        await askInfo(`${res.queued} movie(s) queued.` + (res.skipped.length ? `\nSkipped: ${res.skipped.length}` : ""),
+            {title: "Queued", html: list});
         hkSel.clear();
         await hkLoad();
     } catch (e) {
-        if (e.message !== "login") await askInfo("Fehler: " + e.message);
+        if (e.message !== "login") await askInfo("Error: " + e.message);
     }
     markBusy(btn, false);
     hkSync();
@@ -1072,16 +1072,16 @@ async function hkDelete(btn) {
         document.getElementById("hkDialog").close();
         const bad = res.results.filter(r => r.status === "error");
         const ok = res.results.length - bad.length;
-        let msg = `${ok} Film(e) gelöscht.`;
+        let msg = `${ok} movie(s) deleted.`;
         const noExcl = res.results.filter(r => r.exclusion === false);
-        if (noExcl.length) msg += `\n\nNicht auf der Exclusion-Liste gefunden, bitte in Radarr prüfen:\n` +
+        if (noExcl.length) msg += `\n\nNot found on the exclusion list, please check Radarr:\n` +
             noExcl.map(r => "• " + r.title).join("\n");
-        if (bad.length) msg += `\n\nFehlgeschlagen:\n` + bad.map(r => `• ${r.title || r.id}: ${r.error}`).join("\n");
+        if (bad.length) msg += `\n\nFailed:\n` + bad.map(r => `• ${r.title || r.id}: ${r.error}`).join("\n");
         await askInfo(msg);
         res.results.filter(r => r.status !== "error").forEach(r => hkSel.delete(r.id));
         await hkLoad();
     } catch (e) {
-        if (e.message !== "login") { document.getElementById("hkDialog").close(); await askInfo("Fehler: " + e.message); }
+        if (e.message !== "login") { document.getElementById("hkDialog").close(); await askInfo("Error: " + e.message); }
     }
     markBusy(btn, false);
 }
@@ -1091,9 +1091,9 @@ async function hkQueue() {
     try {
         const q = await getJSON(`${ROOT}/api/housekeeper/queue`);
         const parts = [];
-        if (q.pending) parts.push(`${q.pending} Bewertung(en) warten auf Letterboxd`);
-        if (q.paused_for) parts.push(`Letterboxd drosselt, weiter in ${Math.ceil(q.paused_for / 60)} min`);
-        if (q.failed) parts.push(`${q.failed} fehlgeschlagen <button onclick="hkRetry(this)">Erneut versuchen</button>`);
+        if (q.pending) parts.push(`${q.pending} rating(s) waiting for Letterboxd`);
+        if (q.paused_for) parts.push(`Letterboxd is throttling, resuming in ${Math.ceil(q.paused_for / 60)} min`);
+        if (q.failed) parts.push(`${q.failed} failed <button onclick="hkRetry(this)">Retry</button>`);
         box.hidden = !parts.length;
         box.className = "notice" + (q.failed ? " err" : q.paused_for ? " warn" : "");
         box.innerHTML = parts.join(" · ");
@@ -1102,7 +1102,7 @@ async function hkQueue() {
 
 async function hkRetry(btn) {
     markBusy(btn, true);
-    try { await postJSON(`${ROOT}/api/housekeeper/retry-failed`); } catch (e) { await askInfo("Fehler: " + e.message); }
+    try { await postJSON(`${ROOT}/api/housekeeper/retry-failed`); } catch (e) { await askInfo("Error: " + e.message); }
     hkLoad();
 }
 
@@ -1149,9 +1149,9 @@ function logRender() {
 <div class="when">${when(r.ts)}</div>
 <div><span class="src ${esc(r.source)}">${esc(r.source)}</span><span class="feat">${r.feature === "housekeeper" ? "Housekeeper" : "Trailer"}</span></div>
 <div><div class="txt">${esc(r.text)}</div>${r.detail ? `<div class="detail">${esc(r.detail)}</div>` : ""}</div>
-</div>`).join("") || `<div class="meta" style="padding:12px 4px">Noch keine Einträge.</div>`;
+</div>`).join("") || `<div class="meta" style="padding:12px 4px">No entries yet.</div>`;
     document.getElementById("logMore").hidden = logDone;
-    document.getElementById("logCount").textContent = `${rows.length} Einträge`;
+    document.getElementById("logCount").textContent = `${rows.length} entries`;
 }
 
 document.addEventListener("DOMContentLoaded", async () => {

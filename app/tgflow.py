@@ -2,16 +2,16 @@
 
 Flow of a ``WatchEvent`` (state in brackets)::
 
-    due ──send──> "Bewertung?" (asked_rating)
-        ──star──> "Noch etwas für Letterboxd?" (asked_extras: like button,
+    due ──send──> "Rating?" (asked_rating)
+        ──star──> "Anything else for Letterboxd?" (asked_extras: like button,
                   a plain message becomes the review text, "Fertig")
-        ──Fertig / Timeout──> "Film löschen?" (asked_delete)
-        ──skip (no rating)──> "Film löschen?" (asked_delete)
-        ──Behalten──> kept
-        ──Löschen──> "Wirklich löschen?" (confirm_delete)
-            ──Ja──> deleting ──> deleted (Radarr removes files + movie and
+        ──Done / timeout──> "Delete movie?" (asked_delete)
+        ──skip (no rating)──> "Delete movie?" (asked_delete)
+        ──Keep──> kept
+        ──Delete──> "Really delete?" (confirm_delete)
+            ──Yes──> deleting ──> deleted (Radarr removes files + movie and
                                   adds the import exclusion; Jellyfin is told)
-            ──Abbrechen──> back to asked_delete
+            ──Cancel──> back to asked_delete
 
 Rules that keep the destructive step safe:
 
@@ -78,8 +78,8 @@ def _title(ev) -> str:
 
 def _rating_text(rating) -> str:
     if rating is None:
-        return "ohne Bewertung"
-    return f"{rating / 2:g}".replace(".", ",") + " ★"
+        return "no rating"
+    return f"{rating / 2:g} ★"
 
 
 def _half_label(i: int) -> str:
@@ -91,19 +91,19 @@ def _half_label(i: int) -> str:
 
 def rating_keyboard(cycle_id: int):
     stars = [(_half_label(i), f"r:{cycle_id}:{i}") for i in range(1, 11)]
-    return [stars[:5], stars[5:], [("Überspringen", f"s:{cycle_id}")]]
+    return [stars[:5], stars[5:], [("Skip", f"s:{cycle_id}")]]
 
 
 def delete_keyboard(cycle_id: int):
-    return [[("Löschen", f"d:{cycle_id}:y"), ("Behalten", f"d:{cycle_id}:n")]]
+    return [[("Delete", f"d:{cycle_id}:y"), ("Keep", f"d:{cycle_id}:n")]]
 
 
 def confirm_keyboard(cycle_id: int):
-    return [[("Ja, endgültig", f"c:{cycle_id}:y"), ("Abbrechen", f"c:{cycle_id}:n")]]
+    return [[("Yes, delete it", f"c:{cycle_id}:y"), ("Cancel", f"c:{cycle_id}:n")]]
 
 
 def _ask_rating_text(ev) -> str:
-    return f"🎬 {_title(ev)} – gesehen.\nBewertung?"
+    return f"🎬 {_title(ev)} – watched.\nRating?"
 
 
 def _summary(ev) -> str:
@@ -112,8 +112,8 @@ def _summary(ev) -> str:
 
 
 def extras_keyboard(cycle_id: int, like: bool):
-    return [[("♥ Geliked ✓" if like else "♥ Liken", f"l:{cycle_id}"),
-             ("Fertig ✓", f"f:{cycle_id}")]]
+    return [[("♥ Liked ✓" if like else "♥ Like", f"l:{cycle_id}"),
+             ("Done ✓", f"f:{cycle_id}")]]
 
 
 def _extras_text(ev) -> str:
@@ -122,13 +122,13 @@ def _extras_text(ev) -> str:
         snippet = ev.lb_review if len(ev.lb_review) <= 200 else ev.lb_review[:200] + "…"
         review = f"\nReview: „{snippet}“"
     return (f"{_title(ev)} · {_rating_text(ev.rating)}\n"
-            "Noch etwas für Letterboxd? Schreib mir einen Review-Text als "
-            "Nachricht oder tippe auf ♥ Liken. Mit „Fertig“ geht es weiter."
+            "Anything else for Letterboxd? Send me a message to use it as "
+            "the review text, or tap ♥ Like. “Done” continues."
             f"{review}")
 
 
 def _ask_delete_text(ev) -> str:
-    return f"{_summary(ev)}\nFilm löschen?"
+    return f"{_summary(ev)}\nDelete movie?"
 
 
 def _file_size_text(db, ev) -> str:
@@ -140,14 +140,14 @@ def _file_size_text(db, ev) -> str:
         size = None
     if size is None:
         return ""
-    return f"Die Datei ({size / 1024 ** 3:.1f} GB) wird entfernt.\n".replace(".", ",", 1)
+    return f"The file ({size / 1024 ** 3:.1f} GB) will be removed.\n"
 
 
 def _confirm_text(db, ev) -> str:
     return (
-        f"Wirklich löschen?\n{_title(ev)}\n"
+        f"Really delete?\n{_title(ev)}\n"
         f"{_file_size_text(db, ev)}"
-        "Der Film kommt auf die Exclusion-Liste in Radarr."
+        "The movie is added to Radarr's exclusion list."
     )
 
 
@@ -189,9 +189,9 @@ def send_due_questions() -> int:
                     ev.state = "cancelled"
                     log_event(
                         "housekeeper", "telegram",
-                        f"{ev.title}: zu lange her, keine Frage gestellt",
+                        f"{ev.title}: too long ago, no question asked",
                         status="warn",
-                        detail=f"Cycle {ev.id} älter als {MAX_ASK_AGE.days} Tage",
+                        detail=f"Cycle {ev.id} older than {MAX_ASK_AGE.days} days",
                         tmdb_id=ev.tmdb_id, title=ev.title, db=db,
                     )
                     db.commit()
@@ -210,7 +210,7 @@ def send_due_questions() -> int:
                 ev.tg_message_id = msg.get("message_id")
                 log_event(
                     "housekeeper", "telegram",
-                    f"{ev.title}: Rating-Frage gesendet",
+                    f"{ev.title}: rating question sent",
                     detail=f"sendMessage → message_id {ev.tg_message_id} · Cycle {ev.id}",
                     tmdb_id=ev.tmdb_id, title=ev.title, db=db,
                 )
@@ -241,8 +241,8 @@ def _finish_extras(db, ev, how: str) -> None:
     ev.state = "asked_delete"
     bits = [b for b in (
         "♥" if ev.lb_like else "",
-        f"Review {len(ev.lb_review)} Zeichen" if ev.lb_review else "") if b]
-    _log(db, ev, f"{ev.title}: Rating für Letterboxd vorgemerkt"
+        f"review {len(ev.lb_review)} chars" if ev.lb_review else "") if b]
+    _log(db, ev, f"{ev.title}: rating queued for Letterboxd"
          + (f" ({', '.join(bits)})" if bits else ""), how)
 
 
@@ -259,21 +259,21 @@ def _apply(db, ev, action: str, arg):
             ev.lb_like = False
             ev.lb_status = "none"   # queued once the extras step is finished
             ev.state = "asked_extras"
-            _log(db, ev, f"{ev.title}: du hast {_rating_text(ev.rating)} gewählt",
+            _log(db, ev, f"{ev.title}: you chose {_rating_text(ev.rating)}",
                  f"callback r:{cid}:{ev.rating}")
             return Reply(_extras_text(ev), extras_keyboard(cid, False), _rating_text(ev.rating))
         ev.rating = None
         ev.lb_status = "skipped"
         ev.state = "asked_delete"
-        _log(db, ev, f"{ev.title}: Bewertung übersprungen", f"callback s:{cid}")
+        _log(db, ev, f"{ev.title}: rating skipped", f"callback s:{cid}")
         return Reply(_ask_delete_text(ev), delete_keyboard(cid), _rating_text(ev.rating))
 
     if action == "l" and ev.state == "asked_extras":
         ev.lb_like = not ev.lb_like
-        _log(db, ev, f"{ev.title}: Like {'gesetzt' if ev.lb_like else 'entfernt'}",
+        _log(db, ev, f"{ev.title}: like {'set' if ev.lb_like else 'removed'}",
              f"callback l:{cid}")
         return Reply(_extras_text(ev), extras_keyboard(cid, ev.lb_like),
-                     "♥ vorgemerkt" if ev.lb_like else "Like entfernt")
+                     "♥ noted" if ev.lb_like else "Like removed")
 
     if action == "f" and ev.state == "asked_extras":
         _finish_extras(db, ev, f"callback f:{cid}")
@@ -282,23 +282,23 @@ def _apply(db, ev, action: str, arg):
     if action == "d" and ev.state == "asked_delete" and arg in ("y", "n"):
         if arg == "n":
             ev.state = "kept"
-            _log(db, ev, f"{ev.title}: „Löschen?“ beantwortet mit Behalten",
+            _log(db, ev, f"{ev.title}: “Delete?” answered with Keep",
                  f"callback d:{cid}:n")
-            return Reply(_final_text(ev, "✅ Behalten."), [], "Behalten")
+            return Reply(_final_text(ev, "✅ Kept."), [], "Kept")
         ev.state = "confirm_delete"
-        _log(db, ev, f"{ev.title}: Löschen angefragt, Bestätigung folgt",
+        _log(db, ev, f"{ev.title}: delete requested, confirmation follows",
              f"callback d:{cid}:y")
-        return Reply(_confirm_text(db, ev), confirm_keyboard(cid), "Bitte bestätigen")
+        return Reply(_confirm_text(db, ev), confirm_keyboard(cid), "Please confirm")
 
     if action == "c" and ev.state == "confirm_delete" and arg in ("y", "n"):
         if arg == "n":
             ev.state = "asked_delete"
-            _log(db, ev, f"{ev.title}: Löschen abgebrochen", f"callback c:{cid}:n")
+            _log(db, ev, f"{ev.title}: delete cancelled", f"callback c:{cid}:n")
             return Reply(_ask_delete_text(ev), delete_keyboard(cid), "Abgebrochen")
         ev.state = "deleting"
-        _log(db, ev, f"{ev.title}: Löschen bestätigt, wird ausgeführt",
+        _log(db, ev, f"{ev.title}: delete confirmed, running",
              f"callback c:{cid}:y")
-        return Reply(_final_text(ev, "🗑 Wird gelöscht …"), [], "Wird gelöscht", delete=True)
+        return Reply(_final_text(ev, "🗑 Deleting …"), [], "Deleting", delete=True)
 
     return None
 
@@ -372,7 +372,7 @@ def handle_message(msg: dict) -> None:
             if ev is None:
                 return
             ev.lb_review = text[:MAX_REVIEW_CHARS]
-            _log(db, ev, f"{ev.title}: Review-Text erhalten ({len(ev.lb_review)} Zeichen)",
+            _log(db, ev, f"{ev.title}: review text received ({len(ev.lb_review)} chars)",
                  f"message in chat · Cycle {ev.id}")
             target = (ev.tg_chat_id or chat, ev.tg_message_id, _extras_text(ev),
                       extras_keyboard(ev.id, bool(ev.lb_like)))
@@ -395,7 +395,7 @@ def finish_stale_extras() -> int:
             cutoff = housekeeper._now() - EXTRAS_TIMEOUT
             for ev in db.scalars(select(WatchEvent).where(
                     WatchEvent.state == "asked_extras", WatchEvent.updated_at < cutoff)):
-                _finish_extras(db, ev, f"Timeout nach {int(EXTRAS_TIMEOUT.total_seconds() // 60)} min")
+                _finish_extras(db, ev, f"timeout after {int(EXTRAS_TIMEOUT.total_seconds() // 60)} min")
                 done.append((ev.tg_chat_id, ev.tg_message_id, _ask_delete_text(ev), delete_keyboard(ev.id)))
             db.commit()
         except Exception:
@@ -427,7 +427,7 @@ def _execute_delete(snap: dict) -> dict:
     """
     try:
         if not radarr.radarr_configured():
-            return {"status": "error", "error": "Radarr ist nicht konfiguriert"}
+            return {"status": "error", "error": "Radarr is not configured"}
         arr_id = snap["arr_id"]
         tmdb = snap["tmdb_id"]
         if arr_id:
@@ -436,14 +436,14 @@ def _execute_delete(snap: dict) -> dict:
                 return {"status": "gone", "arr_id": arr_id}
             if tmdb and movie.get("tmdbId") != tmdb:
                 return {"status": "error",
-                        "error": "Die Radarr-ID gehört zu einem anderen Film, nichts gelöscht"}
+                        "error": "The Radarr id belongs to a different movie, nothing deleted"}
         else:
             found = radarr.find_by_tmdb(tmdb) if tmdb else []
             if not found:
                 return {"status": "gone", "arr_id": None}
             if len(found) > 1:
                 return {"status": "error",
-                        "error": "Mehrere Filme mit dieser TMDB-ID in Radarr, nichts gelöscht"}
+                        "error": "Several movies with this TMDB id in Radarr, nothing deleted"}
             arr_id = found[0]["id"]
         radarr.delete_movie(arr_id)
     except Exception as exc:  # noqa: BLE001 - reported to the user, state stays retryable
@@ -460,19 +460,19 @@ def _execute_delete(snap: dict) -> dict:
     return {
         "status": "deleted", "arr_id": arr_id, "jellyfin": jf_ok, "exclusion": on_list,
         "detail": f"DELETE /movie/{arr_id}?deleteFiles=true&addImportExclusion=true → 200"
-                  + {True: " · Exclusion bestätigt", False: " · NICHT auf der Exclusion-Liste",
+                  + {True: " · exclusion confirmed", False: " · NOT on the exclusion list",
                      None: ""}[on_list],
     }
 
 
 def _deleted_text(ev, gone: bool, exclusion=None) -> str:
-    line = ("Der Film war in Radarr schon nicht mehr vorhanden."
-            if gone else "🗑 Gelöscht (Radarr, Exclusion-Liste).")
+    line = ("The movie was already gone from Radarr."
+            if gone else "🗑 Deleted (Radarr, exclusion list).")
     if exclusion is False:
-        line = ("🗑 Gelöscht (Radarr).\n⚠️ Nicht auf der Exclusion-Liste gefunden, "
-                "bitte in Radarr prüfen.")
+        line = ("🗑 Deleted (Radarr).\n⚠️ Not found on the exclusion list, "
+                "please check Radarr.")
     if ev.rating is not None and ev.lb_status == "pending":
-        line += "\nLetterboxd: Bewertung ist vorgemerkt."
+        line += "\nLetterboxd: the rating is queued."
     return _final_text(ev, line)
 
 
@@ -483,29 +483,29 @@ def _finish_delete(db, ev, result: dict):
     if status in ("deleted", "gone"):
         ev.state = "deleted"
         if status == "deleted":
-            _log(db, ev, f"{ev.title} aus Radarr gelöscht", result["detail"], source="radarr",
+            _log(db, ev, f"{ev.title} deleted from Radarr", result["detail"], source="radarr",
                  status="warn" if result["exclusion"] is False else "ok")
             log_event(
                 "housekeeper", "jellyfin",
-                f"{ev.title}: Jellyfin-Bibliothek aktualisiert"
-                if result["jellyfin"] else f"{ev.title}: Jellyfin nicht erreichbar",
+                f"{ev.title}: Jellyfin library updated"
+                if result["jellyfin"] else f"{ev.title}: Jellyfin unreachable",
                 status="ok" if result["jellyfin"] else "warn",
                 detail="POST /Library/Media/Updated · UpdateType=Deleted",
                 tmdb_id=ev.tmdb_id, title=ev.title, db=db,
             )
         else:
-            _log(db, ev, f"{ev.title}: in Radarr schon nicht mehr vorhanden",
-                 "nichts zu löschen", status="warn", source="radarr")
+            _log(db, ev, f"{ev.title}: already gone from Radarr",
+                 "nothing to delete", status="warn", source="radarr")
         return _deleted_text(ev, gone=status == "gone",
                              exclusion=result.get("exclusion")), []
     ev.state = "confirm_delete"
     log_event(
-        "housekeeper", "radarr", f"{ev.title}: Löschen fehlgeschlagen",
+        "housekeeper", "radarr", f"{ev.title}: delete failed",
         status="err", detail=result["error"],
         tmdb_id=ev.tmdb_id, title=ev.title, db=db,
     )
-    text = (f"{_title(ev)}\n⚠️ Löschen fehlgeschlagen: {result['error']}\n"
-            "Bitte in Radarr prüfen und erneut bestätigen.")
+    text = (f"{_title(ev)}\n⚠️ Delete failed: {result['error']}\n"
+            "Please check Radarr and confirm again.")
     return text, confirm_keyboard(ev.id)
 
 
@@ -558,11 +558,11 @@ def recover_stuck_deletes() -> int:
                     continue
                 if movie is None:
                     ev.state = "deleted"
-                    _log(db, ev, f"{ev.title}: Löschen war unterbrochen, Film ist in Radarr weg",
+                    _log(db, ev, f"{ev.title}: delete was interrupted, movie is gone from Radarr",
                          f"Cycle {ev.id} → deleted", status="warn", source="radarr")
                 else:
                     ev.state = "confirm_delete"
-                    _log(db, ev, f"{ev.title}: Löschen war unterbrochen, Film ist noch in Radarr",
+                    _log(db, ev, f"{ev.title}: delete was interrupted, movie is still in Radarr",
                          f"Cycle {ev.id} → confirm_delete", status="warn", source="radarr")
                 resolved += 1
             db.commit()

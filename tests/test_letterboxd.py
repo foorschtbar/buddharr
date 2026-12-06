@@ -160,7 +160,7 @@ def test_server_errors_are_retryable_and_client_errors_are_not(lb):
     lb.queue = [FakeResp(404, {"message": "nope"})]
     with pytest.raises(letterboxd.LetterboxdError) as e:
         letterboxd.find_film_id(1)
-    assert e.value.kind == "client" and "nicht gefunden" in str(e.value)
+    assert e.value.kind == "client" and "not found" in str(e.value)
     lb.queue = [FakeResp(400, {"message": "bad rating"})]
     with pytest.raises(letterboxd.LetterboxdError) as e:
         letterboxd.film_relationship("x")

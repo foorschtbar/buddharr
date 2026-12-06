@@ -82,7 +82,7 @@ def test_pending_rating_is_sent_with_date_and_marked_sent(db, lb):
     assert lb.calls == [("LID603", 7, datetime(2026, 12, 5).date(), False)]
     assert ev.lb_status == "sent" and ev.lb_film_id == "LID603" and ev.lb_rewatch is False
     log = db.scalars(select(EventLog)).one()
-    assert log.source == "letterboxd" and "3,5 ★" in log.detail and "diaryDate 2026-12-05" in log.detail
+    assert log.source == "letterboxd" and "3.5 ★" in log.detail and "diaryDate 2026-12-05" in log.detail
 
 
 def test_rewatch_when_letterboxd_already_knows_the_film(db, lb):
@@ -163,10 +163,10 @@ def test_429_waits_for_retry_after_without_counting_an_attempt(db, lb):
 
 def test_unacceptable_request_fails_at_once_and_tells_you(db, lb):
     ev = pending(db)
-    lb.error = ("find", err("client", status=404, msg="Film bei Letterboxd nicht gefunden"))
+    lb.error = ("find", err("client", status=404, msg="Movie not found on Letterboxd"))
     lbsync.process_pending()
     db.refresh(ev)
-    assert ev.lb_status == "failed" and "nicht gefunden" in ev.lb_error
+    assert ev.lb_status == "failed" and "not found" in ev.lb_error
     assert len(lb.notes) == 1 and "Film 603" in lb.notes[0]
     assert db.scalars(select(EventLog)).one().status == "err"
 
@@ -184,7 +184,7 @@ def test_rejected_credentials_are_retried_then_reported_once(db, lb):
     db.commit()
     lbsync.process_pending()
     db.refresh(ev)
-    assert ev.lb_status == "failed" and len(lb.notes) == 1 and "Anmeldung" in lb.notes[0]
+    assert ev.lb_status == "failed" and len(lb.notes) == 1 and "login" in lb.notes[0]
 
 
 def test_local_date_follows_the_container_timezone(monkeypatch):
@@ -203,5 +203,5 @@ def test_like_review_and_tags_are_passed_and_logged(db, lb):
     like, review, tags = lb.extras
     assert like is True and review == "Sehr gut" and [x.strip() for x in tags] == ["kino", "mit-anna"]
     log = db.scalars(select(EventLog)).one()
-    assert "♥" in log.detail and "Review 8 Zeichen" in log.detail and "Tags:" in log.detail
+    assert "♥" in log.detail and "review 8 chars" in log.detail and "Tags:" in log.detail
     assert "Sehr gut" not in log.detail

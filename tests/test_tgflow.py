@@ -108,7 +108,7 @@ def rd(monkeypatch):
 
 
 def confirming(db, **kw):
-    """A cycle waiting for the final "Ja, endgültig" on message 101."""
+    """A cycle waiting for the final "Yes, delete it" on message 101."""
     ev = add_cycle(db, state="confirm_delete", **kw)
     ev.tg_message_id = 101
     ev.arr_id = 1
@@ -151,7 +151,7 @@ def test_due_cycle_gets_the_rating_question(db, tg):
     ev = asked(db, tg)
     assert ev.state == "asked_rating" and ev.tg_chat_id == CHAT and ev.tg_message_id == 101
     chat, text, kb = tg.sent[0]
-    assert chat == CHAT and "Dune (2021)" in text and "Bewertung?" in text
+    assert chat == CHAT and "Dune (2021)" in text and "Rating?" in text
     data = [d for row in kb for _, d in row]
     assert data == [f"r:{ev.id}:{i}" for i in range(1, 11)] + [f"s:{ev.id}"]
     assert [l for l, _ in kb[0]] == ["½", "1", "1½", "2", "2½"]
@@ -200,13 +200,13 @@ def test_rate_then_keep(db, tg):
     db.refresh(ev)
     assert ev.state == "asked_delete" and ev.lb_status == "pending"
     _, _, text, kb = tg.edits[-1]
-    assert "3,5 ★" in text and "löschen?" in text
+    assert "3.5 ★" in text and "Delete movie?" in text
     assert [d for _, d in kb[0]] == [f"d:{ev.id}:y", f"d:{ev.id}:n"]
 
     tap(f"d:{ev.id}:n", 101)
     db.refresh(ev)
     assert ev.state == "kept"
-    assert tg.edits[-1][3] == [] and "Behalten" in tg.edits[-1][2]
+    assert tg.edits[-1][3] == [] and "Kept" in tg.edits[-1][2]
 
 
 def test_skip_rating_records_no_rating(db, tg):
@@ -214,7 +214,7 @@ def test_skip_rating_records_no_rating(db, tg):
     tap(f"s:{ev.id}", 101)
     db.refresh(ev)
     assert ev.state == "asked_delete" and ev.rating is None and ev.lb_status == "skipped"
-    assert "ohne Bewertung" in tg.edits[-1][2]
+    assert "no rating" in tg.edits[-1][2]
 
 
 def test_delete_needs_two_confirmations(db, tg, rd, tmp_path):
@@ -228,7 +228,7 @@ def test_delete_needs_two_confirmations(db, tg, rd, tmp_path):
     tap(f"d:{ev.id}:y", 101)
     db.refresh(ev)
     assert ev.state == "confirm_delete" and rd.deleted == []     # nothing yet
-    assert "Wirklich löschen?" in tg.edits[-1][2] and "Exclusion-Liste" in tg.edits[-1][2]
+    assert "Really delete?" in tg.edits[-1][2] and "exclusion list" in tg.edits[-1][2]
 
 def test_cancelling_the_confirmation_returns_to_the_question(db, tg):
     ev = add_cycle(db, state="confirm_delete")
@@ -236,7 +236,7 @@ def test_cancelling_the_confirmation_returns_to_the_question(db, tg):
     db.commit()
     tap(f"c:{ev.id}:n", 101)
     db.refresh(ev)
-    assert ev.state == "asked_delete" and "löschen?" in tg.edits[-1][2]
+    assert ev.state == "asked_delete" and "Delete movie?" in tg.edits[-1][2]
 
 
 # --- safety ----------------------------------------------------------------
@@ -285,8 +285,8 @@ def test_parse_callback_only_accepts_our_own_format():
 
 def test_half_star_labels():
     assert [tgflow._half_label(i) for i in (1, 2, 3, 9, 10)] == ["½", "1", "1½", "4½", "5"]
-    assert tgflow._rating_text(None) == "ohne Bewertung"
-    assert tgflow._rating_text(9) == "4,5 ★"
+    assert tgflow._rating_text(None) == "no rating"
+    assert tgflow._rating_text(9) == "4.5 ★"
 
 
 def test_logbook_records_the_conversation(db, tg):
@@ -296,10 +296,10 @@ def test_logbook_records_the_conversation(db, tg):
     tap(f"d:{ev.id}:n", 101)
     texts = [e.text for e in db.scalars(select(EventLog).order_by(EventLog.id))]
     assert texts == [
-        "Dune: Rating-Frage gesendet",
-        "Dune: du hast 4 ★ gewählt",
-        "Dune: Rating für Letterboxd vorgemerkt",
-        "Dune: „Löschen?“ beantwortet mit Behalten",
+        "Dune: rating question sent",
+        "Dune: you chose 4 ★",
+        "Dune: rating queued for Letterboxd",
+        "Dune: “Delete?” answered with Keep",
     ]
     assert all(e.source == "telegram" for e in db.scalars(select(EventLog)))
 
@@ -359,14 +359,14 @@ def test_confirmed_delete_removes_via_radarr_and_tells_jellyfin(db, tg, rd, tmp_
     assert ev.state == "deleted"
     assert rd.deleted == [1] and rd.jf_notified == ["/media/m.mkv"]
     assert f.exists()                                   # Radarr deletes files, not us
-    assert "Wird gelöscht" in tg.edits[-2][2]
+    assert "Deleting" in tg.edits[-2][2]
     final = tg.edits[-1]
-    assert "Gelöscht" in final[2] and "Exclusion-Liste" in final[2]
+    assert "Deleted" in final[2] and "exclusion list" in final[2]
     assert "Letterboxd" in final[2] and final[3] == []
     rows = db.scalars(select(EventLog).order_by(EventLog.id)).all()
     assert any(r.source == "radarr" and "deleteFiles=true&addImportExclusion=true" in r.detail
-               and "Exclusion bestätigt" in r.detail and r.status == "ok" for r in rows)
-    assert any(r.source == "jellyfin" and "aktualisiert" in r.text for r in rows)
+               and "exclusion confirmed" in r.detail and r.status == "ok" for r in rows)
+    assert any(r.source == "jellyfin" and "library updated" in r.text for r in rows)
 
 
 def test_delete_is_refused_when_the_radarr_id_belongs_to_another_movie(db, tg, rd):
@@ -375,7 +375,7 @@ def test_delete_is_refused_when_the_radarr_id_belongs_to_another_movie(db, tg, r
     tap(f"c:{ev.id}:y", 101)
     db.refresh(ev)
     assert ev.state == "confirm_delete" and rd.deleted == [] and rd.jf_notified == []
-    assert "anderen Film" in tg.edits[-1][2]
+    assert "different movie" in tg.edits[-1][2]
     assert [d for row in tg.edits[-1][3] for _, d in row] == [f"c:{ev.id}:y", f"c:{ev.id}:n"]
 
 
@@ -384,7 +384,7 @@ def test_radarr_failure_keeps_the_cycle_retryable(db, tg, rd):
     rd.fail_delete = RuntimeError("503 Service Unavailable")
     tap(f"c:{ev.id}:y", 101)
     db.refresh(ev)
-    assert ev.state == "confirm_delete" and "fehlgeschlagen" in tg.edits[-1][2]
+    assert ev.state == "confirm_delete" and "failed" in tg.edits[-1][2]
     assert any(r.status == "err" for r in db.scalars(select(EventLog)))
 
     rd.fail_delete = None
@@ -399,7 +399,7 @@ def test_a_movie_radarr_no_longer_has_counts_as_deleted(db, tg, rd):
     tap(f"c:{ev.id}:y", 101)
     db.refresh(ev)
     assert ev.state == "deleted" and rd.deleted == []
-    assert "schon nicht mehr" in tg.edits[-1][2]
+    assert "already gone" in tg.edits[-1][2]
 
 
 def test_lookup_by_tmdb_when_the_radarr_id_is_unknown(db, tg, rd):
@@ -428,7 +428,7 @@ def test_delete_without_radarr_config_changes_nothing(db, tg, rd):
     ev = confirming(db)
     tap(f"c:{ev.id}:y", 101)
     db.refresh(ev)
-    assert ev.state == "confirm_delete" and "nicht konfiguriert" in tg.edits[-1][2]
+    assert ev.state == "confirm_delete" and "not configured" in tg.edits[-1][2]
 
 
 def test_double_tap_during_delete_does_nothing(db, tg, rd):
@@ -479,9 +479,9 @@ def test_missing_exclusion_is_reported_instead_of_hidden(db, tg, rd):
     tap(f"c:{ev.id}:y", 101)
     db.refresh(ev)
     assert ev.state == "deleted" and rd.deleted == [1]
-    assert "Nicht auf der Exclusion-Liste" in tg.edits[-1][2]
+    assert "Not found on the exclusion list" in tg.edits[-1][2]
     rows = db.scalars(select(EventLog).where(EventLog.source == "radarr")).all()
-    assert any(r.status == "warn" and "NICHT auf der Exclusion-Liste" in r.detail for r in rows)
+    assert any(r.status == "warn" and "NOT on the exclusion list" in r.detail for r in rows)
 
 
 def test_unverifiable_exclusion_is_not_an_error(db, tg, rd):
@@ -490,7 +490,7 @@ def test_unverifiable_exclusion_is_not_an_error(db, tg, rd):
     tap(f"c:{ev.id}:y", 101)
     db.refresh(ev)
     assert ev.state == "deleted"
-    assert "Exclusion-Liste" in tg.edits[-1][2] and "⚠️" not in tg.edits[-1][2]
+    assert "exclusion list" in tg.edits[-1][2] and "⚠️" not in tg.edits[-1][2]
 
 
 # --- extras step: like, review text, timeout ------------------------------
@@ -511,7 +511,7 @@ def test_like_toggles_and_is_kept_with_the_entry(db, tg):
     ev = in_extras(db, tg)
     tap(f"l:{ev.id}", 101)
     db.refresh(ev)
-    assert ev.lb_like is True and "Geliked" in tg.edits[-1][3][0][0][0]
+    assert ev.lb_like is True and "Liked" in tg.edits[-1][3][0][0][0]
     tap(f"l:{ev.id}", 101)
     db.refresh(ev)
     assert ev.lb_like is False
@@ -574,7 +574,7 @@ def test_unanswered_extras_finish_by_themselves(db, tg):
     assert tgflow.finish_stale_extras() == 1
     db.refresh(ev)
     assert ev.state == "asked_delete" and ev.lb_status == "pending" and ev.rating == 8
-    assert "löschen?" in tg.edits[-1][2]
+    assert "Delete movie?" in tg.edits[-1][2]
     assert tgflow.finish_stale_extras() == 0
 
 

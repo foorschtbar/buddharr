@@ -117,7 +117,7 @@ def _send(method, path, params=None, json_body=None, form=None, token=None):
     wait = blocked_for()
     if wait > 0:
         raise LetterboxdError(
-            f"Letterboxd pausiert noch {int(wait)} s (Rate-Limit)",
+            f"Letterboxd is paused for another {int(wait)} s (rate limit)",
             kind="retry", retry_after=int(wait) + 1, status=429,
         )
 
@@ -151,14 +151,14 @@ def _send(method, path, params=None, json_body=None, form=None, token=None):
         retry_after = _int(resp.headers.get("Retry-After")) or DEFAULT_RETRY_AFTER
         _blocked_until = time.monotonic() + retry_after
         raise LetterboxdError(
-            f"Letterboxd drosselt (429), neuer Versuch in {retry_after} s",
+            f"Letterboxd is throttling (429), retrying in {retry_after} s",
             kind="retry", retry_after=retry_after, status=429,
         )
     if status in (401, 403):
-        raise LetterboxdError(f"Letterboxd lehnt die Anfrage ab (HTTP {status})",
+        raise LetterboxdError(f"Letterboxd rejects the request (HTTP {status})",
                               kind="auth", status=status)
     if status >= 500:
-        raise LetterboxdError(f"Letterboxd nicht verfügbar (HTTP {status})",
+        raise LetterboxdError(f"Letterboxd unavailable (HTTP {status})",
                               kind="retry", status=status)
     if status >= 400:
         raise LetterboxdError(
@@ -169,7 +169,7 @@ def _send(method, path, params=None, json_body=None, form=None, token=None):
     try:
         return resp.json()
     except ValueError:
-        raise LetterboxdError("Ungültige Antwort von Letterboxd", kind="retry") from None
+        raise LetterboxdError("Invalid response from Letterboxd", kind="retry") from None
 
 
 def _int(value):
@@ -231,7 +231,7 @@ def _login() -> dict:
         "password": _env("LETTERBOXD_PASSWORD"),
     })
     if not data or "access_token" not in data:
-        raise LetterboxdError("Login ohne Token beantwortet", kind="auth")
+        raise LetterboxdError("Login answered without a token", kind="auth")
     return _store(data)
 
 
@@ -241,7 +241,7 @@ def _refresh(token: dict) -> dict:
         "grant_type": "refresh_token", "refresh_token": token["refresh_token"],
     })
     if not data or "access_token" not in data:
-        raise LetterboxdError("Refresh ohne Token beantwortet", kind="auth")
+        raise LetterboxdError("Refresh answered without a token", kind="auth")
     return _store(data)
 
 
@@ -288,10 +288,10 @@ def find_film_id(tmdb_id: int) -> str:
         film = _api("GET", f"/film/tmdb:{tmdb_id}")
     except LetterboxdError as exc:
         if exc.status == 404:
-            raise LetterboxdError("Film bei Letterboxd nicht gefunden", kind="client", status=404) from None
+            raise LetterboxdError("Movie not found on Letterboxd", kind="client", status=404) from None
         raise
     if not film or not film.get("id"):
-        raise LetterboxdError("Film bei Letterboxd nicht gefunden", kind="client")
+        raise LetterboxdError("Movie not found on Letterboxd", kind="client")
     return film["id"]
 
 
@@ -306,7 +306,7 @@ def log_entry(film_id: str, half_stars: int, watched_on, rewatch: bool,
     """Create a diary entry. ``half_stars`` is 1..10, ``watched_on`` a date.
     Optional: ``like`` (heart), ``review`` text and a list of ``tags``."""
     if not 1 <= half_stars <= 10:
-        raise LetterboxdError("Bewertung außerhalb von 0,5 bis 5", kind="client")
+        raise LetterboxdError("Rating outside 0.5 to 5", kind="client")
     body = {
         "filmId": film_id,
         "rating": half_stars / 2,

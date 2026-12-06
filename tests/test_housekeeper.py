@@ -150,7 +150,7 @@ def test_logbook_entries_are_written(db):
         ("housekeeper", "jellyfin", "ok"),
         ("housekeeper", "jellyfin", "warn"),
     ]
-    assert "gesehen" in rows[0].text and rows[0].title == "The Matrix"
+    assert "watched" in rows[0].text and rows[0].title == "The Matrix"
 
 
 # --- process_due -----------------------------------------------------------

@@ -40,7 +40,7 @@ def _local_date(dt):
 
 
 def _stars(half_stars: int) -> str:
-    return f"{half_stars / 2:g}".replace(".", ",")
+    return f"{half_stars / 2:g}"
 
 
 def _notify(text: str) -> None:
@@ -57,7 +57,7 @@ def _extras_detail(snap: dict) -> str:
     if snap.get("like"):
         parts.append("♥")
     if snap.get("review"):
-        parts.append(f"Review {len(snap['review'])} Zeichen")
+        parts.append(f"review {len(snap['review'])} chars")
     if snap.get("tags"):
         parts.append("Tags: " + ", ".join(snap["tags"]))
     return " · " + " · ".join(parts) if parts else ""
@@ -108,7 +108,7 @@ def process_pending() -> int:
     try:  # network, deliberately outside the lock
         if not film_id:
             if not snap["tmdb_id"]:
-                raise letterboxd.LetterboxdError("Film hat keine TMDB-ID", kind="client")
+                raise letterboxd.LetterboxdError("Movie has no TMDB id", kind="client")
             film_id = letterboxd.find_film_id(snap["tmdb_id"])
         rel = letterboxd.film_relationship(film_id)
         rewatch = snap["seen_before"] or bool(rel.get("watched") or rel.get("diaryEntries"))
@@ -130,7 +130,7 @@ def process_pending() -> int:
             ev.lb_next_try = None
             log_event(
                 "housekeeper", "letterboxd",
-                f"{ev.title}: Rating an Letterboxd übertragen",
+                f"{ev.title}: rating sent to Letterboxd",
                 detail=f"POST /log-entries → 200 · {_stars(snap['rating'])} ★ · "
                        f"diaryDate {day} · rewatch={str(rewatch).lower()}"
                        + _extras_detail(snap),
@@ -159,33 +159,33 @@ def _record_failure(snap: dict, film_id, exc: "letterboxd.LetterboxdError") -> N
             if exc.kind == "retry" and exc.status == 429:
                 delay = exc.retry_after or letterboxd.DEFAULT_RETRY_AFTER
                 ev.lb_next_try = now + timedelta(seconds=delay)
-                status, text = "warn", f"{title}: Letterboxd drosselt, neuer Versuch in {delay} s"
+                status, text = "warn", f"{title}: Letterboxd is throttling, retrying in {delay} s"
                 detail = "POST /log-entries → 429 · Cloudflare Rate-Limit"
             elif exc.kind == "retry":
                 ev.lb_attempts += 1
                 n = ev.lb_attempts
                 delay = BACKOFF_SECONDS[n - 1] if n <= len(BACKOFF_SECONDS) else LONG_BACKOFF_SECONDS
                 ev.lb_next_try = now + timedelta(seconds=delay)
-                status, text = "warn", f"{title}: Letterboxd nicht erreichbar, neuer Versuch folgt"
-                detail = f"{exc} · Versuch {n} · nächster in {delay} s"
+                status, text = "warn", f"{title}: Letterboxd unreachable, will retry"
+                detail = f"{exc} · attempt {n} · next in {delay} s"
             elif exc.kind == "auth":
                 ev.lb_attempts += 1
                 if ev.lb_attempts >= AUTH_MAX_ATTEMPTS:
                     ev.lb_status = "failed"
                     notify = (
-                        f"⚠️ Letterboxd lehnt die Anmeldung ab ({exc}). "
-                        f"Die Bewertung für {title} wurde nicht übertragen. "
-                        "Bitte Zugangsdaten und API-Key prüfen."
+                        f"⚠️ Letterboxd rejects the login ({exc}). "
+                        f"The rating for {title} was not transferred. "
+                        "Please check the credentials and API key."
                     )
                 else:
                     ev.lb_next_try = now + timedelta(seconds=AUTH_RETRY_SECONDS)
-                status, text = "err", f"{title}: Letterboxd-Anmeldung abgelehnt"
-                detail = f"{exc} · Versuch {ev.lb_attempts} von {AUTH_MAX_ATTEMPTS}"
+                status, text = "err", f"{title}: Letterboxd login rejected"
+                detail = f"{exc} · attempt {ev.lb_attempts} of {AUTH_MAX_ATTEMPTS}"
             else:  # client: not acceptable, retrying cannot help
                 ev.lb_status = "failed"
-                status, text = "err", f"{title}: Rating konnte nicht übertragen werden"
+                status, text = "err", f"{title}: rating could not be transferred"
                 detail = str(exc)
-                notify = f"⚠️ Letterboxd: Die Bewertung für {title} konnte nicht übertragen werden ({exc})."
+                notify = f"⚠️ Letterboxd: the rating for {title} could not be transferred ({exc})."
 
             log_event("housekeeper", "letterboxd", text, status=status, detail=detail,
                       tmdb_id=ev.tmdb_id, title=title, db=db)

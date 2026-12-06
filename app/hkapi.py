@@ -118,22 +118,22 @@ def _parse_day(text: str) -> datetime:
     try:
         return datetime.strptime(text, "%Y-%m-%d").replace(hour=12)
     except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="Ungültiges Datum (JJJJ-MM-TT)")
+        raise HTTPException(status_code=400, detail="Invalid date (YYYY-MM-DD)")
 
 
 @router.post("/api/housekeeper/transfer")
 def transfer(req: TransferRequest):
     if not 1 <= req.rating <= 10:
-        raise HTTPException(status_code=400, detail="Bewertung muss 0,5 bis 5 Sterne sein")
+        raise HTTPException(status_code=400, detail="Rating must be 0.5 to 5 stars")
     if req.date_mode not in ("jellyfin", "today", "custom"):
         raise HTTPException(status_code=400, detail="Unbekannter Datumsmodus")
     if not letterboxd.configured():
-        raise HTTPException(status_code=400, detail="Letterboxd ist nicht konfiguriert")
+        raise HTTPException(status_code=400, detail="Letterboxd is not configured")
     review = (req.review or "").strip() or None
     if review and len(set(req.ids)) != 1:
-        raise HTTPException(status_code=400, detail="Ein Review-Text geht nur bei genau einem Film")
+        raise HTTPException(status_code=400, detail="A review text works for exactly one movie")
     if review and len(review) > 100000:
-        raise HTTPException(status_code=400, detail="Review-Text zu lang")
+        raise HTTPException(status_code=400, detail="Review text too long")
     tags = list(dict.fromkeys(t.strip() for t in req.tags if t.strip()))[:30]
     custom = _parse_day(req.date) if req.date_mode == "custom" else None
     if custom and custom > datetime.utcnow():
@@ -147,27 +147,27 @@ def transfer(req: TransferRequest):
             for movie_id in dict.fromkeys(req.ids):
                 m = db.get(Movie, movie_id)
                 if m is None or m.kind != "movie":
-                    skipped.append({"id": movie_id, "reason": "nicht gefunden"})
+                    skipped.append({"id": movie_id, "reason": "not found"})
                     continue
                 if not m.tmdb_id:
-                    skipped.append({"id": movie_id, "title": m.title, "reason": "keine TMDB-ID"})
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "no TMDB ID"})
                     continue
                 busy = db.scalar(select(WatchEvent.id).where(
                     WatchEvent.tmdb_id == m.tmdb_id, WatchEvent.lb_status == "pending"))
                 if busy:
-                    skipped.append({"id": movie_id, "title": m.title, "reason": "bereits in der Warteschlange"})
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "already in the queue"})
                     continue
                 done = db.scalar(select(WatchEvent.id).where(
                     WatchEvent.tmdb_id == m.tmdb_id, WatchEvent.lb_status == "sent"))
                 if done and not req.repeat:
-                    skipped.append({"id": movie_id, "title": m.title, "reason": "schon übertragen"})
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "already transferred"})
                     continue
                 if req.date_mode == "custom":
                     day = custom
                 elif req.date_mode == "jellyfin" and m.jf_last_played:
                     day = m.jf_last_played
                 elif req.date_mode == "jellyfin":
-                    skipped.append({"id": movie_id, "title": m.title, "reason": "kein Jellyfin-Datum"})
+                    skipped.append({"id": movie_id, "title": m.title, "reason": "no Jellyfin date"})
                     continue
                 else:
                     day = now
@@ -181,10 +181,10 @@ def transfer(req: TransferRequest):
                 ))
                 log_event(
                     "housekeeper", "letterboxd",
-                    f"{m.title}: manuell zur Übertragung vorgemerkt",
-                    detail=f"UI · {req.rating / 2:g} ★ · Datum {day:%Y-%m-%d} ({req.date_mode})"
+                    f"{m.title}: queued for Letterboxd manually",
+                    detail=f"UI · {req.rating / 2:g} ★ · date {day:%Y-%m-%d} ({req.date_mode})"
                            + (" · ♥" if req.like else "")
-                           + (f" · Review {len(review)} Zeichen" if review else "")
+                           + (f" · review {len(review)} chars" if review else "")
                            + (f" · Tags: {', '.join(tags)}" if tags else ""),
                     tmdb_id=m.tmdb_id, title=m.title, db=db,
                 )
@@ -208,7 +208,7 @@ def retry_failed():
                 ev.lb_status, ev.lb_attempts, ev.lb_next_try, ev.lb_error = "pending", 0, None, None
             if rows:
                 log_event("housekeeper", "letterboxd",
-                          f"{len(rows)} fehlgeschlagene Übertragung(en) erneut vorgemerkt",
+                          f"{len(rows)} failed transfer(s) queued again",
                           detail="UI · retry-failed", db=db)
             db.commit()
             return {"requeued": len(rows)}
@@ -222,11 +222,11 @@ def delete(req: IdsRequest):
     flow does after its confirmation. The UI asks for confirmation first."""
     ids = list(dict.fromkeys(req.ids))
     if not ids:
-        raise HTTPException(status_code=400, detail="Nichts ausgewählt")
+        raise HTTPException(status_code=400, detail="Nothing selected")
     if len(ids) > MAX_DELETE:
-        raise HTTPException(status_code=400, detail=f"Höchstens {MAX_DELETE} Filme auf einmal")
+        raise HTTPException(status_code=400, detail=f"At most {MAX_DELETE} movies at once")
     if not radarr.radarr_configured():
-        raise HTTPException(status_code=400, detail="Radarr ist nicht konfiguriert")
+        raise HTTPException(status_code=400, detail="Radarr is not configured")
 
     results = []
     for movie_id in ids:
@@ -235,12 +235,12 @@ def delete(req: IdsRequest):
             try:
                 m = db.get(Movie, movie_id)
                 if m is None or m.kind != "movie":
-                    results.append({"id": movie_id, "status": "error", "error": "nicht gefunden"})
+                    results.append({"id": movie_id, "status": "error", "error": "not found"})
                     continue
                 if db.scalar(select(WatchEvent.id).where(
                         WatchEvent.tmdb_id == m.tmdb_id, WatchEvent.state == "deleting")):
                     results.append({"id": movie_id, "title": m.title, "status": "error",
-                                    "error": "wird gerade über Telegram gelöscht"})
+                                    "error": "currently being deleted via Telegram"})
                     continue
                 snap = {"arr_id": m.arr_id, "tmdb_id": m.tmdb_id,
                         "jellyfin_path": m.movie_path}
@@ -264,23 +264,23 @@ def delete(req: IdsRequest):
                         db.delete(row)
                     if result["status"] == "deleted":
                         log_event(
-                            "housekeeper", "radarr", f"{title} aus Radarr gelöscht (UI)",
+                            "housekeeper", "radarr", f"{title} deleted from Radarr (UI)",
                             status="warn" if result["exclusion"] is False else "ok",
                             detail=result["detail"], tmdb_id=tmdb, title=title, db=db)
                         log_event(
                             "housekeeper", "jellyfin",
-                            f"{title}: Jellyfin-Bibliothek aktualisiert" if result["jellyfin"]
-                            else f"{title}: Jellyfin nicht erreichbar",
+                            f"{title}: Jellyfin library updated" if result["jellyfin"]
+                            else f"{title}: Jellyfin unreachable",
                             status="ok" if result["jellyfin"] else "warn",
                             detail="POST /Library/Media/Updated · UpdateType=Deleted",
                             tmdb_id=tmdb, title=title, db=db)
                     else:
                         log_event("housekeeper", "radarr",
-                                  f"{title}: in Radarr schon nicht mehr vorhanden (UI)",
-                                  status="warn", detail="nichts zu löschen",
+                                  f"{title}: already gone from Radarr (UI)",
+                                  status="warn", detail="nothing to delete",
                                   tmdb_id=tmdb, title=title, db=db)
                 else:
-                    log_event("housekeeper", "radarr", f"{title}: Löschen fehlgeschlagen (UI)",
+                    log_event("housekeeper", "radarr", f"{title}: delete failed (UI)",
                               status="err", detail=result["error"],
                               tmdb_id=tmdb, title=title, db=db)
                 db.commit()

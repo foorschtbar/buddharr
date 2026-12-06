@@ -23,7 +23,7 @@ on-demand library sync.
 ![Buddharr Trailer](.github/screenshot-trailer.png)
 
 Both run in one container with a small web UI (tabs *Housekeeper*,
-*Trailer* and a shared *Logbuch*) and keep their state in SQLite.
+*Trailer* and a shared *Logbook*) and keep their state in SQLite.
 
 ## Features
 
@@ -31,7 +31,7 @@ Both run in one container with a small web UI (tabs *Housekeeper*,
   whether to delete → rating goes to Letterboxd, delete goes to Radarr
   (files + import exclusion) → Jellyfin is told
 - Web UI with three tabs: **Housekeeper**, **Trailer** and a shared
-  **Logbuch** (logbook) of everything that happened
+  **Logbook** of everything that happened
 - Radarr webhook (import, movie delete, file delete)
 - Sonarr webhook (episode import, series delete) — one series-level trailer
 - Automatic trailer download on import
@@ -245,9 +245,9 @@ For a single Jellyfin user and movies only. It needs the Jellyfin API
    grace period of `WATCHED_GRACE_MINUTES` (default 5). Marking it unwatched
    again inside that window cancels the cycle.
 3. Afterwards the Telegram bot asks for a rating (½ to 5 stars, or skip). After
-   a rating it offers optional extras for the Letterboxd entry: tap **♥ Liken**
+   a rating it offers optional extras for the Letterboxd entry: tap **♥ Like**
    and/or write a normal message to the bot, which becomes the **review text**
-   (the latest message counts). **Fertig** continues; if you do not answer, the
+   (the latest message counts). **Done** continues; if you do not answer, the
    step finishes by itself after 15 minutes and the rating is sent as it is.
    Then comes "Delete movie?"; deleting needs a second confirmation. Other
    unanswered questions stay open; nothing happens on its own.
@@ -309,14 +309,14 @@ To undo a like after a test, switch it off on the film page.
 **Web UI**
 
 - **Housekeeper tab:** all movies with their Jellyfin and Letterboxd state,
-  filters, checkboxes. *In Letterboxd übertragen* queues the selection with a
+  filters, checkboxes. *Transfer to Letterboxd* queues the selection with a
   rating and a date (Jellyfin's last played date, today or a custom day), which
   also backfills movies you watched earlier. Optional: ♥ like, tags and, for a
   single movie, a review text. The confirmation lists every film with its
   rating and diary date; the queue sends one film about
-  every 30 seconds. *Aus Radarr löschen* asks for confirmation and deletes
+  every 30 seconds. *Delete from Radarr* asks for confirmation and deletes
   like the Telegram flow does (files and import exclusion).
-- **Logbuch tab:** one list for Trailer and Housekeeper events (what was sent
+- **Logbook tab:** one list for Trailer and Housekeeper events (what was sent
   to Letterboxd, what you tapped in Telegram, what Jellyfin and Radarr did),
   filterable by area, source and problems. Entries are kept for 90 days;
   tokens, keys and passwords are never written to it.

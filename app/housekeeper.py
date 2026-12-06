@@ -152,8 +152,8 @@ def observe_state(db, movie, state: dict, now=None, from_event=False) -> str:
         db.flush()  # sessions use autoflush=False: make the cycle queryable now
         log_event(
             "housekeeper", "jellyfin",
-            f"{movie.title} in Jellyfin als gesehen erkannt, Karenzzeit {minutes:g} min",
-            detail=f"Played=true · {'erneut abgespielt' if replayed else 'neu gesehen'}"
+            f"{movie.title} detected as watched in Jellyfin, grace period {minutes:g} min",
+            detail=f"Played=true · {'played again' if replayed else 'newly watched'}"
                    f" · item {str(state.get('item_id'))[:8]}",
             tmdb_id=movie.tmdb_id, title=movie.title, db=db,
         )
@@ -164,7 +164,7 @@ def observe_state(db, movie, state: dict, now=None, from_event=False) -> str:
         open_ev.state = "cancelled"
         log_event(
             "housekeeper", "jellyfin",
-            f"{movie.title} wieder auf ungesehen gesetzt, Eintrag verworfen",
+            f"{movie.title} set back to unwatched, entry discarded",
             status="warn",
             detail=f"Played=false · Cycle {open_ev.id} war {was}",
             tmdb_id=movie.tmdb_id, title=movie.title, db=db,
@@ -276,7 +276,7 @@ def process_due() -> int:
                     ev.state = "due"
                     log_event(
                         "housekeeper", "jellyfin",
-                        f"{ev.title}: Karenzzeit abgelaufen, Film ist weiterhin gesehen",
+                        f"{ev.title}: grace period over, movie is still watched",
                         detail=f"Cycle {ev.id} → due",
                         tmdb_id=ev.tmdb_id, title=ev.title, db=db,
                     )
@@ -284,7 +284,7 @@ def process_due() -> int:
                     ev.state = "cancelled"
                     log_event(
                         "housekeeper", "jellyfin",
-                        f"{ev.title}: nach der Karenzzeit nicht mehr gesehen, verworfen",
+                        f"{ev.title}: no longer watched after the grace period, discarded",
                         status="warn",
                         detail=f"Cycle {ev.id} → cancelled",
                         tmdb_id=ev.tmdb_id, title=ev.title, db=db,

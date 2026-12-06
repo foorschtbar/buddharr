@@ -93,7 +93,7 @@ def test_transfer_skips_sent_pending_and_without_data(db):
     out = hkapi.transfer(hkapi.TransferRequest(ids=ids, rating=6))
     assert out["queued"] == 0
     assert {s["reason"] for s in out["skipped"]} == {
-        "schon übertragen", "bereits in der Warteschlange", "keine TMDB-ID", "kein Jellyfin-Datum"}
+        "already transferred", "already in the queue", "no TMDB ID", "no Jellyfin date"}
     # explicit repeat lets an already sent film through (it becomes a rewatch)
     assert hkapi.transfer(hkapi.TransferRequest(ids=[sent.id], rating=6, repeat=True))["queued"] == 1
 
@@ -187,7 +187,7 @@ def test_transfer_stores_like_tags_and_review_for_one_movie(db):
     ev = db.scalar(select(WatchEvent))
     assert ev.lb_like is True and ev.lb_review == "Stark." and ev.lb_tags == "kino,anna"
     log = db.scalars(select(EventLog)).one()
-    assert "♥" in log.detail and "Review 6 Zeichen" in log.detail and "Stark" not in log.detail
+    assert "♥" in log.detail and "review 6 chars" in log.detail and "Stark" not in log.detail
 
 
 def test_review_needs_exactly_one_movie(db):

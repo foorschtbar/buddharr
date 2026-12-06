@@ -10,27 +10,19 @@ sichern, dann umbenennen, dann starten.
 |---|---|
 | `/docker/privatkopie/compose.yml` (Service, Container, Image, Build-Kontext, `ROOT_PATH`, Datenpfad, Traefik-Labels) | **erledigt** |
 | Projektordner `trailerbuddharr` → `buddharr` | **erledigt** |
-| Alten Container stoppen, Datenordner umbenennen, neu bauen und starten | **offen**: `/docker/privatkopie/migrate-buddharr.sh` |
-| Radarr- und Sonarr-Webhook-URL | **offen** (Abschnitt 6) |
-| Homepage-Eintrag | **offen** (Abschnitt 7) |
-| GitHub-Repo umbenennen, `origin` anpassen | **offen** (Abschnitt 3) |
+| Alten Container stoppen, Datenordner umbenennen, neu bauen und starten | **erledigt** (`/docker/privatkopie/migrate-buddharr.sh`) |
+| Radarr-Webhook-URL | **erledigt** (Test liefert 200 auf `/buddharr/webhook/…`) |
+| Sonarr-Webhook | **erledigt** (neu angelegt, Test liefert 200) |
+| Homepage-Eintrag | **offen**, nicht geprüft (Abschnitt 7) |
+| GitHub-Repo umbenennen, `origin` anpassen | **erledigt** (`origin` ist `git@github.com:foorschtbar/buddharr.git`, `master` gepusht) |
 
-Wichtig: `compose.yml` zeigt schon auf `./data/buddharr`, dieser Ordner existiert aber
-erst nach dem Skript. Darum nicht von Hand `docker compose up` ausführen, sondern
-zuerst das Skript. Sonst würde ein leerer Datenordner angelegt. Die Daten sind dann
-nicht weg, sie liegen weiter in `data/trailerbuddharr/`.
+Aufräumen steht noch aus (Abschnitt 9): altes Image und `data/trailerbuddharr.bak`.
 
-Einmalig ausführen:
-
-```bash
-cd /docker/privatkopie
-./migrate-buddharr.sh
-```
-
-Das Skript prüft zuerst, ob alles passt, und bricht sonst ab. Es stoppt den alten
-Container, legt `data/trailerbuddharr.bak` an, benennt den Datenordner um, baut und
-startet `buddharr`, entfernt den alten Container und zeigt das Log. Damit sind die
-Abschnitte 1, 2, 4 und 5 unten erledigt. Danach folgen 3, 6, 7 und 8.
+Das Skript `/docker/privatkopie/migrate-buddharr.sh` (schon ausgeführt) hat zuerst
+geprüft, ob alles passt, den alten Container gestoppt, `data/trailerbuddharr.bak`
+angelegt, den Datenordner umbenannt, `buddharr` gebaut und gestartet und den alten
+Container entfernt. Damit sind die Abschnitte 1, 2, 3, 4, 5 und 6 unten erledigt.
+Offen bleibt nur die Homepage (7), danach die Kontrolle (8) und das Aufräumen (9).
 
 Namen im Überblick:
 
@@ -152,6 +144,10 @@ Neue URL, Key und Pfad bleiben gleich:
 ```text
 http://privatkopie-buddharr:8080/webhook/<DEIN_API_KEY>
 ```
+
+Statt des Keys im Pfad geht auch der Header `X-API-Key` (URL
+`http://privatkopie-buddharr:8080/webhook`, unter *Headers* den Key eintragen), dann
+steht er nicht in den Proxy-Logs.
 
 Mit **Test** prüfen: Antwort ist `200 {"ok": true}`. Die Verbindung selbst kannst du
 bei Gelegenheit in "Buddharr" umbenennen, das ist kosmetisch.
