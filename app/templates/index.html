@@ -156,6 +156,15 @@ dialog h2 { margin: 0 0 10px; font-size: 16px; }
 dialog ul { margin: 10px 0; padding-left: 20px; max-height: 240px; overflow: auto; }
 dialog p.msg { white-space: pre-line; margin: 0; }
 #confirmDialog { max-width: 700px; }
+#rateDialog { max-width: 460px; }
+.rateform { display: grid; gap: 10px; margin-top: 12px; }
+.rateform label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.rateform label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
+.rateform select, .rateform input[type=text], .rateform input[type=date], .rateform textarea { width: 100%; box-sizing: border-box; }
+.rateform textarea { font: inherit; padding: 7px 10px; background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
+#rtErr { color: var(--err); font-size: 13px; margin: 10px 0 0; white-space: pre-line; }
+button.small { padding: 2px 9px; font-size: 12px; margin-top: 6px; }
 #confirmBody .scroll { max-height: 320px; overflow: auto; margin-top: 12px; border: 1px solid var(--border); border-radius: 6px; }
 table.plan { font-size: 13px; }
 table.plan th:first-child, table.plan td:first-child { width: auto; white-space: normal; }
@@ -271,6 +280,37 @@ This cannot be undone.</p>
 <div class="actions">
 <button onclick="document.getElementById('hkDialog').close()">Cancel</button>
 <button id="hkDelGo" class="destructive" onclick="hkDelete(this)">Delete permanently</button>
+</div>
+</dialog>
+
+<dialog id="rateDialog">
+<h2 id="rtTitle">Rate</h2>
+<div class="rateform">
+<label>Rating
+<select id="rtRating">
+<option value="0">no rating (just watched)</option>
+<option value="1">½</option><option value="2">★</option><option value="3">★½</option>
+<option value="4">★★</option><option value="5">★★½</option><option value="6">★★★</option>
+<option value="7">★★★½</option><option value="8">★★★★</option><option value="9">★★★★½</option>
+<option value="10">★★★★★</option>
+</select></label>
+<label>Date
+<select id="rtDate" onchange="document.getElementById('rtDay').hidden = this.value !== 'custom'">
+<option value="jellyfin">last watched (Jellyfin)</option>
+<option value="today">today</option>
+<option value="custom">custom date …</option>
+</select>
+<input type="date" id="rtDay" hidden aria-label="Date"></label>
+<label class="check"><input type="checkbox" id="rtLike"> ♥ Like</label>
+<label class="check"><input type="checkbox" id="rtRepeat"> Log again as rewatch (already transferred)</label>
+<label>Tags <input type="text" id="rtTags" placeholder="comma separated"></label>
+<label>Review <textarea id="rtReview" rows="4" placeholder="optional"></textarea></label>
+</div>
+<p id="rtErr" hidden></p>
+<div class="actions">
+<button onclick="document.getElementById('rateDialog').close()">Cancel</button>
+<button id="rtAsk" onclick="hkRateAsk(this)" title="The bot asks for the rating in Telegram instead; only the date setting is used">Ask in Telegram</button>
+<button id="rtGo" class="primary" onclick="hkRateGo(this)">Transfer to Letterboxd</button>
 </div>
 </dialog>
 </section>
@@ -912,6 +952,7 @@ async function hkLoad(silent) {
         const chip = (ok, name) => `<span class="chip ${ok ? "on" : "off"}">${name}: ${ok ? "active" : "not configured"}</span>`;
         document.getElementById("hkChips").innerHTML =
             chip(data.housekeeper, "Jellyfin") + chip(data.radarr, "Radarr") + chip(data.letterboxd, "Letterboxd");
+        hkCfg = {letterboxd: data.letterboxd, telegram: data.telegram};
         document.getElementById("hkSend").dataset.ok = data.letterboxd ? "1" : "";
         document.getElementById("hkAsk").dataset.ok = data.telegram ? "1" : "";
         document.getElementById("hkDelete").dataset.ok = data.radarr ? "1" : "";
@@ -965,7 +1006,7 @@ function hkRender(reset, more) {
 <div class="meta">TMDB ${m.tmdb_id || "—"}${m.imported ? " · imported " + day(m.imported) : ""}</div>
 <div class="meta links">${hkLinks(m)}</div></div></div></td>
 <td>${jf}${m.last_played ? `<div class="meta">last ${when(m.last_played)}</div>` : ""}</td>
-<td>${lbCell}${rating}${err}</td>
+<td>${lbCell}${rating}${err}<div><button class="small" onclick="hkRate(${m.id})">Rate</button></div></td>
 <td>${c ? esc(HK_STATE[c.state] || c.state) + `<div class="meta">${when(c.watched_at)}</div>` : "—"}</td>
 </tr>`;
     });
@@ -1065,6 +1106,73 @@ async function hkTransfer(btn) {
     }
     markBusy(btn, false);
     hkSync();
+}
+
+let hkCfg = {};
+let rtId = null;
+
+function hkRate(id) {
+    const m = hkMovies.find(x => x.id === id);
+    if (!m) return;
+    rtId = id;
+    document.getElementById("rtTitle").textContent = m.title + (m.year ? ` (${m.year})` : "");
+    document.getElementById("rtRating").value = String(m.cycle && m.cycle.rating ? m.cycle.rating : 8);
+    document.getElementById("rtDate").value = m.last_played ? "jellyfin" : "today";
+    document.getElementById("rtDay").hidden = true;
+    document.getElementById("rtDay").value = "";
+    document.getElementById("rtLike").checked = false;
+    document.getElementById("rtRepeat").checked = !!m.lb_sent;
+    document.getElementById("rtTags").value = "";
+    document.getElementById("rtReview").value = "";
+    document.getElementById("rtErr").hidden = true;
+    document.getElementById("rtGo").disabled = !hkCfg.letterboxd;
+    document.getElementById("rtAsk").disabled = !hkCfg.telegram;
+    document.getElementById("rateDialog").showModal();
+}
+
+function rtError(text) {
+    const e = document.getElementById("rtErr");
+    e.textContent = text; e.hidden = !text;
+}
+
+function rtDateArgs() {
+    const mode = document.getElementById("rtDate").value;
+    const date = document.getElementById("rtDay").value;
+    if (mode === "custom" && !date) { rtError("Please pick a date."); return null; }
+    return {date_mode: mode, date: date || null};
+}
+
+async function rtSend(btn, path, body, done) {
+    rtError("");
+    markBusy(btn, true);
+    try {
+        const res = await postJSON(`${ROOT}/api/housekeeper/${path}`, body);
+        if (res.skipped && res.skipped.length) { rtError(res.skipped.map(s => s.reason).join("\n")); }
+        else { document.getElementById("rateDialog").close(); await askInfo(done, {title: "Done"}); await hkLoad(); }
+    } catch (e) {
+        if (e.message !== "login") rtError("Error: " + e.message);
+    }
+    markBusy(btn, false);
+}
+
+function hkRateGo(btn) {
+    const d = rtDateArgs();
+    if (!d) return;
+    const review = document.getElementById("rtReview").value.trim();
+    rtSend(btn, "transfer", {
+        ids: [rtId], rating: Number(document.getElementById("rtRating").value) || null, ...d,
+        repeat: document.getElementById("rtRepeat").checked,
+        like: document.getElementById("rtLike").checked,
+        tags: document.getElementById("rtTags").value.split(",").map(t => t.trim()).filter(Boolean),
+        review: review || null,
+    }, "Queued for Letterboxd.");
+}
+
+function hkRateAsk(btn) {
+    const d = rtDateArgs();
+    if (!d) return;
+    rtSend(btn, "ask", {ids: [rtId], ...d, repeat: document.getElementById("rtRepeat").checked},
+        "The question is on its way in Telegram.");
 }
 
 async function hkAsk(btn) {
