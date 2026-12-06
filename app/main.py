@@ -187,6 +187,19 @@ app = FastAPI(
 templates = Jinja2Templates(directory="/app/app/templates")
 
 
+def _ui_version() -> str:
+    """Fingerprint of the page template: an open browser tab compares it with
+    the server's to notice that a new UI was deployed."""
+    try:
+        data = (Path(__file__).parent / "templates" / "index.html").read_bytes()
+    except OSError:
+        return ""
+    return hashlib.sha1(data).hexdigest()[:10]
+
+
+UI_VERSION = _ui_version()
+
+
 def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
@@ -430,6 +443,7 @@ def index(request: Request):
             "radarr_configured": radarr.radarr_configured(),
             "sonarr_configured": sonarr.sonarr_configured(),
             "root_path": ROOT_PATH,
+            "ui_version": UI_VERSION,
             "trailer_language": configured_language(),
             "trailer_language_codes": lang_codes,
         },
@@ -1174,6 +1188,11 @@ def _handle_sonarr_event(payload: dict):
     db.close()
 
     return {"success": result, "error": error}
+
+
+@app.get("/api/ui-version")
+def ui_version():
+    return {"version": UI_VERSION}
 
 
 @app.get("/health")

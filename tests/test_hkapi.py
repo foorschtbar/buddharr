@@ -263,3 +263,12 @@ def test_movie_info_is_empty_when_radarr_fails(db, monkeypatch):
         raise RuntimeError("down")
     monkeypatch.setattr(hkapi.radarr, "get_movie", boom)
     assert hkapi.movie_info(m.id) == {}
+
+
+def test_ui_version_is_a_stable_fingerprint_of_the_template():
+    import hashlib
+    from app import main
+    src = (Path(__file__).parent.parent / "app/templates/index.html").read_bytes()
+    assert main.UI_VERSION == hashlib.sha1(src).hexdigest()[:10]
+    assert main.ui_version() == {"version": main.UI_VERSION}
+    assert 'const UI_VERSION = "{{ ui_version }}"' in src.decode()

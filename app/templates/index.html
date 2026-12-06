@@ -171,11 +171,17 @@ dialog p.msg { white-space: pre-line; margin: 0; }
 .rateform { display: grid; gap: 10px; margin-top: 12px; }
 .rateform label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .rateform label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
+.rateform label.check.danger { color: var(--err); }
 .rateform select, .rateform input[type=text], .rateform input[type=date], .rateform textarea { width: 100%; box-sizing: border-box; }
 .rateform textarea { font: inherit; padding: 7px 10px; background: var(--panel-2); color: var(--text);
   border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
 #rtErr { color: var(--err); font-size: 13px; margin: 10px 0 0; white-space: pre-line; }
 button.small { padding: 2px 9px; font-size: 12px; margin-top: 6px; }
+.toast { position: fixed; right: 20px; bottom: 20px; z-index: 50; display: flex; align-items: center; gap: 10px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--accent); border-radius: 8px;
+  padding: 10px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.45); font-size: 13px; }
+.toast[hidden] { display: none; }
+.toast button.small { margin-top: 0; }
 #confirmBody .scroll { max-height: 320px; overflow: auto; margin-top: 12px; border: 1px solid var(--border); border-radius: 6px; }
 table.plan { font-size: 13px; }
 table.plan th:first-child, table.plan td:first-child { width: auto; white-space: normal; }
@@ -276,7 +282,7 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <table>
 <thead><tr>
 <th><input type="checkbox" id="hkAll" onchange="hkToggleAll(this)" aria-label="Select all filtered"></th>
-<th>Movie</th><th>Jellyfin</th><th>Letterboxd</th><th>Housekeeper</th>
+<th>Movie</th><th>Jellyfin</th><th>Letterboxd</th><th>Housekeeper</th><th>Actions</th>
 </tr></thead>
 <tbody id="hkBody"></tbody>
 </table>
@@ -319,6 +325,7 @@ This cannot be undone.</p>
 <label class="check"><input type="checkbox" id="rtLike"> ♥ Like</label>
 <label class="check"><input type="checkbox" id="rtRepeat"> Log again as rewatch (already transferred)</label>
 <label>Tags <input type="text" id="rtTags" placeholder="comma separated"></label>
+<label class="check danger" title="Only for Transfer; with Ask in Telegram the bot asks about deleting itself"><input type="checkbox" id="rtDelete"> Delete from Radarr afterwards (files + exclusion list)</label>
 <label>Review <textarea id="rtReview" rows="4" placeholder="optional"></textarea></label>
 </div>
 <p id="rtErr" hidden></p>
@@ -520,11 +527,37 @@ Buddharr ·
 <a href="https://github.com/foorschtbar/buddharr" target="_blank" rel="noopener">GitHub</a>
 </footer>
 
+<div id="uiToast" class="toast" role="status" hidden>
+<span>A new version of Buddharr is available.</span>
+<button class="primary small" onclick="location.reload()">Reload</button>
+<button class="small" onclick="this.parentElement.hidden = true" aria-label="Dismiss">✕</button>
+</div>
+
 </div>
 
 <script>
 const ROOT = "{{ root_path }}";
+const UI_VERSION = "{{ ui_version }}";
 let pollTimer = null;
+
+// A new Buddharr was deployed while this tab stayed open: offer a reload.
+let uiToastShown = false;
+async function checkUiVersion() {
+    if (uiToastShown || !UI_VERSION) return;
+    try {
+        const res = await fetch(`${ROOT}/api/ui-version`, {cache: "no-store"});
+        if (!res.ok) return;
+        const {version} = await res.json();
+        if (version && version !== UI_VERSION) showUiToast();
+    } catch (e) { /* server restarting: try again next time */ }
+}
+function showUiToast() {
+    uiToastShown = true;
+    const t = document.getElementById("uiToast");
+    t.hidden = false;
+}
+setInterval(checkUiVersion, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkUiVersion(); });
 
 // client-side pagination over the filtered rows
 let filteredRows = [];
@@ -969,7 +1002,7 @@ async function hkLoad(silent) {
         const chip = (ok, name) => `<span class="chip ${ok ? "on" : "off"}">${name}: ${ok ? "active" : "not configured"}</span>`;
         document.getElementById("hkChips").innerHTML =
             chip(data.housekeeper, "Jellyfin") + chip(data.radarr, "Radarr") + chip(data.letterboxd, "Letterboxd");
-        hkCfg = {letterboxd: data.letterboxd, telegram: data.telegram};
+        hkCfg = {letterboxd: data.letterboxd, telegram: data.telegram, radarr: data.radarr};
         document.getElementById("hkSend").dataset.ok = data.letterboxd ? "1" : "";
         document.getElementById("hkAsk").dataset.ok = data.telegram ? "1" : "";
         document.getElementById("hkDelete").dataset.ok = data.radarr ? "1" : "";
@@ -979,7 +1012,7 @@ async function hkLoad(silent) {
         hkQueue();
     } catch (e) {
         if (!silent && e.message !== "login") document.getElementById("hkBody").innerHTML =
-            `<tr><td colspan="5" class="meta">Could not load the list (${esc(e.message)}).</td></tr>`;
+            `<tr><td colspan="6" class="meta">Could not load the list (${esc(e.message)}).</td></tr>`;
     }
 }
 
@@ -1023,12 +1056,13 @@ function hkRender(reset, more) {
 <div class="meta">TMDB ${m.tmdb_id || "—"}${m.imported ? " · imported " + day(m.imported) : ""}</div>
 <div class="meta links">${hkLinks(m)}</div></div></div></td>
 <td>${jf}${m.last_played ? `<div class="meta">last ${when(m.last_played)}</div>` : ""}</td>
-<td>${lbCell}${rating}${err}<div><button class="small" onclick="hkRate(${m.id})">Rate</button></div></td>
+<td>${lbCell}${rating}${err}</td>
 <td>${c ? esc(HK_STATE[c.state] || c.state) + `<div class="meta">${when(c.watched_at)}</div>` : "—"}</td>
+<td><button class="small" onclick="hkRate(${m.id})">Rate</button></td>
 </tr>`;
     });
     document.getElementById("hkBody").innerHTML = rows.join("") ||
-        `<tr><td colspan="5" class="meta">No movies match these filters.</td></tr>`;
+        `<tr><td colspan="6" class="meta">No movies match these filters.</td></tr>`;
     document.getElementById("hkMore").hidden = hkFiltered.length <= hkShown;
     document.getElementById("hkCount").textContent = `${hkFiltered.length} / ${hkMovies.length}`;
     hkSync();
@@ -1138,6 +1172,8 @@ function hkRate(id) {
     document.getElementById("rtDay").hidden = true;
     document.getElementById("rtDay").value = "";
     document.getElementById("rtLike").checked = false;
+    document.getElementById("rtDelete").checked = false;
+    document.getElementById("rtDelete").disabled = !hkCfg.radarr;
     document.getElementById("rtRepeat").checked = !!m.lb_sent;
     document.getElementById("rtTags").value = "";
     document.getElementById("rtReview").value = "";
@@ -1197,22 +1233,40 @@ function rtDateArgs() {
     return {date_mode: mode, date: date || null};
 }
 
-async function rtSend(btn, path, body, done) {
+async function rtSend(btn, path, body, del = false) {
     rtError("");
     markBusy(btn, true);
     try {
         const res = await postJSON(`${ROOT}/api/housekeeper/${path}`, body);
         if (res.skipped && res.skipped.length) { rtError(res.skipped.map(s => s.reason).join("\n")); }
-        else { document.getElementById("rateDialog").close(); await askInfo(done, {title: "Done"}); await hkLoad(); }
+        else {
+            let problem = "";
+            if (del) {   // the entry is queued; now remove the movie like the Telegram flow does
+                try {
+                    const r = (await postJSON(`${ROOT}/api/housekeeper/delete`, {ids: [rtId]})).results[0] || {};
+                    if (r.status === "error") problem = `Queued for Letterboxd, but deleting failed: ${r.error}`;
+                    else if (r.exclusion === false) problem = "Deleted, but not found on the exclusion list. Please check Radarr.";
+                } catch (e) { problem = `Queued for Letterboxd, but deleting failed: ${e.message}`; }
+            }
+            document.getElementById("rateDialog").close();
+            await hkLoad();
+            if (problem) await askInfo(problem, {title: "Delete"});
+        }
     } catch (e) {
         if (e.message !== "login") rtError("Error: " + e.message);
     }
     markBusy(btn, false);
 }
 
-function hkRateGo(btn) {
+async function hkRateGo(btn) {
     const d = rtDateArgs();
     if (!d) return;
+    const del = document.getElementById("rtDelete").checked;
+    if (del) {
+        const m = hkMovies.find(x => x.id === rtId);
+        if (!await askConfirm(`${m ? m.title : "The movie"} is removed from Radarr together with its files and added to the import exclusion list. This cannot be undone.`,
+            {title: "Delete from Radarr?", ok: "Transfer and delete", danger: true})) return;
+    }
     const review = document.getElementById("rtReview").value.trim();
     rtSend(btn, "transfer", {
         ids: [rtId], rating: Number(document.getElementById("rtRating").value) || null, ...d,
@@ -1220,14 +1274,13 @@ function hkRateGo(btn) {
         like: document.getElementById("rtLike").checked,
         tags: document.getElementById("rtTags").value.split(",").map(t => t.trim()).filter(Boolean),
         review: review || null,
-    }, "Queued for Letterboxd.");
+    }, del);
 }
 
 function hkRateAsk(btn) {
     const d = rtDateArgs();
     if (!d) return;
-    rtSend(btn, "ask", {ids: [rtId], ...d, repeat: document.getElementById("rtRepeat").checked},
-        "The question is on its way in Telegram.");
+    rtSend(btn, "ask", {ids: [rtId], ...d, repeat: document.getElementById("rtRepeat").checked});
 }
 
 async function hkAsk(btn) {
