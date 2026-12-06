@@ -103,7 +103,7 @@ def movies():
 
 
 @router.get("/api/cover/{movie_id}")
-def cover(movie_id: int):
+def cover(movie_id: int, w: int = 160):
     """The Jellyfin poster of a movie, small, for the lists. Needs the login
     like every /api route; browsers cache it for a day."""
     db = SessionLocal()
@@ -111,11 +111,53 @@ def cover(movie_id: int):
         item_id = db.scalar(select(Movie.jf_item_id).where(Movie.id == movie_id))
     finally:
         db.close()
-    image = jellyfin.get_cover(item_id, width=160) if item_id else None
+    image = jellyfin.get_cover(item_id, width=min(max(w, 60), 800)) if item_id else None
     if not image:
         raise HTTPException(status_code=404, detail="No cover")
     return Response(image, media_type="image/jpeg",
                     headers={"Cache-Control": "private, max-age=86400"})
+
+
+def _rating(ratings: dict, key: str):
+    value = ((ratings or {}).get(key) or {}).get("value")
+    return value if isinstance(value, (int, float)) and value > 0 else None
+
+
+@router.get("/api/housekeeper/movies/{movie_id}/info")
+def movie_info(movie_id: int):
+    """Details for the rate dialog (ratings, runtime, genres, …) from Radarr.
+    Empty when Radarr is not configured or does not know the movie."""
+    db = SessionLocal()
+    try:
+        arr_id = db.scalar(select(Movie.arr_id).where(Movie.id == movie_id))
+    finally:
+        db.close()
+    if not arr_id or not radarr.radarr_configured():
+        return {}
+    try:
+        m = radarr.get_movie(arr_id)
+    except Exception as exc:  # noqa: BLE001 - the dialog works without the details
+        logger.warning("Radarr details for movie %s failed: %s", movie_id, exc)
+        return {}
+    if not m:
+        return {}
+    ratings = m.get("ratings") or {}
+    return {
+        "year": m.get("year"),
+        "runtime": m.get("runtime") or None,           # minutes
+        "genres": m.get("genres") or [],
+        "certification": m.get("certification"),
+        "studio": m.get("studio"),
+        "language": (m.get("originalLanguage") or {}).get("name"),
+        "overview": m.get("overview"),
+        "imdb": _rating(ratings, "imdb"),
+        "tmdb": _rating(ratings, "tmdb"),
+        "rotten": _rating(ratings, "rottenTomatoes"),
+        "metacritic": _rating(ratings, "metacritic"),
+        "imdb_id": m.get("imdbId"),
+        "tmdb_id": m.get("tmdbId"),
+        "release": m.get("digitalRelease") or m.get("physicalRelease") or m.get("inCinemas"),
+    }
 
 
 @router.get("/api/housekeeper/queue")

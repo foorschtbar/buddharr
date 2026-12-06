@@ -244,3 +244,22 @@ def test_cover_404_without_jellyfin_item_or_image(db, monkeypatch):
     with pytest.raises(HTTPException) as info:
         hkapi.cover(m.id)
     assert info.value.status_code == 404
+
+
+def test_movie_info_reads_ratings_and_runtime_from_radarr(db, monkeypatch):
+    m = movie(db, 7)
+    monkeypatch.setattr(hkapi.radarr, "get_movie", lambda arr_id: {
+        "year": 2024, "runtime": 113, "genres": ["Comedy"], "certification": "FSK 12",
+        "ratings": {"imdb": {"value": 6.2}, "tmdb": {"value": 6.4}, "rottenTomatoes": {"value": 0}},
+        "imdbId": "tt1", "tmdbId": 7, "overview": "x"})
+    out = hkapi.movie_info(m.id)
+    assert out["runtime"] == 113 and out["imdb"] == 6.2 and out["tmdb"] == 6.4
+    assert out["rotten"] is None and out["genres"] == ["Comedy"]
+
+
+def test_movie_info_is_empty_when_radarr_fails(db, monkeypatch):
+    m = movie(db, 8)
+    def boom(arr_id):
+        raise RuntimeError("down")
+    monkeypatch.setattr(hkapi.radarr, "get_movie", boom)
+    assert hkapi.movie_info(m.id) == {}

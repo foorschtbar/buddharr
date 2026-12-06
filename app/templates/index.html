@@ -156,7 +156,18 @@ dialog h2 { margin: 0 0 10px; font-size: 16px; }
 dialog ul { margin: 10px 0; padding-left: 20px; max-height: 240px; overflow: auto; }
 dialog p.msg { white-space: pre-line; margin: 0; }
 #confirmDialog { max-width: 700px; }
-#rateDialog { max-width: 460px; }
+#rateDialog { max-width: 780px; }
+.ratelayout { display: flex; gap: 20px; align-items: flex-start; }
+.ratecover { flex: none; width: 200px; }
+.ratecover img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 6px; background: var(--panel-2); display: block; }
+.ratemain { flex: 1; min-width: 0; }
+.rateinfo { font-size: 13px; color: var(--muted); }
+.rateinfo .facts { color: var(--text); margin-bottom: 6px; }
+.rateinfo .watched { color: var(--text); margin-bottom: 6px; }
+.rateinfo .scores { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+.rateinfo .score { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; color: var(--text); }
+.rateinfo .overview { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin: 6px 0 0; }
+@media (max-width: 640px) { .ratelayout { flex-direction: column; } .ratecover { width: 140px; } }
 .rateform { display: grid; gap: 10px; margin-top: 12px; }
 .rateform label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .rateform label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
@@ -284,7 +295,11 @@ This cannot be undone.</p>
 </dialog>
 
 <dialog id="rateDialog">
+<div class="ratelayout">
+<div class="ratecover"><img id="rtCover" alt="" hidden></div>
+<div class="ratemain">
 <h2 id="rtTitle">Rate</h2>
+<div class="rateinfo" id="rtInfo"></div>
 <div class="rateform">
 <label>Rating
 <select id="rtRating">
@@ -307,6 +322,8 @@ This cannot be undone.</p>
 <label>Review <textarea id="rtReview" rows="4" placeholder="optional"></textarea></label>
 </div>
 <p id="rtErr" hidden></p>
+</div>
+</div>
 <div class="actions">
 <button onclick="document.getElementById('rateDialog').close()">Cancel</button>
 <button id="rtAsk" onclick="hkRateAsk(this)" title="The bot asks for the rating in Telegram instead; only the date setting is used">Ask in Telegram</button>
@@ -1127,7 +1144,45 @@ function hkRate(id) {
     document.getElementById("rtErr").hidden = true;
     document.getElementById("rtGo").disabled = !hkCfg.letterboxd;
     document.getElementById("rtAsk").disabled = !hkCfg.telegram;
+    const img = document.getElementById("rtCover");
+    img.hidden = true;
+    img.onload = () => { img.hidden = false; };
+    img.onerror = () => { img.hidden = true; };
+    img.src = m.jf_item_id ? `${ROOT}/api/cover/${m.id}?w=500` : "";
+    rtInfo(m);
     document.getElementById("rateDialog").showModal();
+}
+
+// When it was watched: Jellyfin's last play, plus the last Letterboxd/Telegram cycle if any.
+function rtWatched(m) {
+    const bits = [];
+    if (m.last_played) bits.push(`watched ${when(m.last_played)} (Jellyfin)`);
+    else if (m.known) bits.push("not watched in Jellyfin");
+    if (m.cycle && m.cycle.watched_at && m.cycle.watched_at !== m.last_played)
+        bits.push(`last diary date ${day(m.cycle.watched_at)}`);
+    return bits.length ? `<div class="watched">${esc(bits.join(" · "))}</div>` : "";
+}
+
+const rtMinutes = n => n ? `${Math.floor(n / 60)}h ${String(n % 60).padStart(2, "0")}m` : "";
+
+// Facts about the movie: basics at once, ratings/runtime/genres once Radarr answers.
+async function rtInfo(m) {
+    const box = document.getElementById("rtInfo");
+    box.innerHTML = `<div class="facts">${m.year || ""}</div>${rtWatched(m)}<div class="meta links">${hkLinks(m)}</div>`;
+    try {
+        const d = await getJSON(`${ROOT}/api/housekeeper/movies/${m.id}/info`);
+        if (rtId !== m.id || !d || !d.year && !d.runtime) return;
+        const facts = [d.year, rtMinutes(d.runtime), d.certification, (d.genres || []).slice(0, 3).join(", "),
+            d.language, d.studio].filter(Boolean).map(esc).join(" · ");
+        const score = (label, v, fmt) => v ? `<span class="score">${label} ${fmt(v)}</span>` : "";
+        const scores = score("IMDb", d.imdb, v => v.toFixed(1)) + score("TMDB", d.tmdb, v => v.toFixed(1))
+            + score("RT", d.rotten, v => Math.round(v) + "%") + score("Metacritic", d.metacritic, v => Math.round(v));
+        const ext = [d.imdb_id ? `<a href="https://www.imdb.com/title/${encodeURIComponent(d.imdb_id)}/" target="_blank" rel="noopener">IMDb ↗</a>` : "",
+            d.tmdb_id ? `<a href="https://www.themoviedb.org/movie/${d.tmdb_id}" target="_blank" rel="noopener">TMDB ↗</a>` : "",
+            hkLinks(m)].filter(Boolean).join(" · ");
+        box.innerHTML = `<div class="facts">${facts}</div>${rtWatched(m)}${scores ? `<div class="scores">${scores}</div>` : ""}`
+            + `<div class="meta links">${ext}</div>` + (d.overview ? `<p class="overview">${esc(d.overview)}</p>` : "");
+    } catch (e) { /* the dialog works without the details */ }
 }
 
 function rtError(text) {
