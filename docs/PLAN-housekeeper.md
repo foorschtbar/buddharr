@@ -127,7 +127,7 @@ der Events ist egal.
 - `getUpdates` mit `timeout=50`, `allowed_updates=["callback_query"]`, Offset in `meta`.
 - **Nur Updates vom konfigurierten `TELEGRAM_CHAT_ID` werden verarbeitet.**
   Alles andere wird ignoriert, denn hinter einem Button steckt ein Löschbefehl.
-- `callback_data` (max. 64 Byte): `r:<id>:<1-10>`, `s:<id>`, `d:<id>:y|n`, `c:<id>:y|n`.
+- `callback_data` (max. 64 Byte): `r:<id>:<1-10>`, `s:<id>`, `x:<id>`, `d:<id>:y|n`, `c:<id>:y|n`.
 - Jeder Handler prüft, dass der Zyklus im erwarteten `state` ist. Alte oder doppelte
   Klicks bekommen "bereits erledigt". Der Zustand steht in der DB, Buttons
   funktionieren nach einem Neustart weiter.
@@ -139,7 +139,7 @@ Ablauf:
 🎬 Dune (2021) – gesehen. Bewertung?
 [½][1][1½][2][2½]
 [3][3½][4][4½][5]
-[Überspringen]
+[Überspringen] [Nur löschen]      (Nur löschen: kein Tagebucheintrag, direkt "Wirklich löschen?")
         ↓ Tap (Rating gespeichert, lb_status=pending)
 Dune (2021) · ★★★★ – Film löschen?
 [Löschen] [Behalten]

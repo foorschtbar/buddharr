@@ -152,13 +152,9 @@ def test_due_cycle_gets_the_rating_question(db, tg):
     ev = asked(db, tg)
     assert ev.state == "asked_rating" and ev.tg_chat_id == CHAT and ev.tg_message_id == 101
     chat, text, kb = tg.sent[0]
-    assert chat == CHAT and "Dune (2021)" in text and "Rating?" in text
+    assert chat == CHAT and "Dune (2021)" in text and "What do you want to do?" in text
     assert "watched on " in text and str(datetime.utcnow().year) in text
-    data = [d for row in kb for _, d in row]
-    assert data == [f"r:{ev.id}:{i}" for i in range(1, 11)] + [f"s:{ev.id}"]
-    assert [l for l, _ in kb[0]] == ["½", "★"]
-    assert [l for l, _ in kb[1]] == ["★½", "★★"]
-    assert [l for l, _ in kb[4]] == ["★★★★½", "★★★★★"]
+    assert [d for row in kb for _, d in row] == [f"p:{ev.id}:r", f"p:{ev.id}:w", f"x:{ev.id}"]
 
 
 def test_question_is_a_photo_with_the_jellyfin_cover(db, tg, monkeypatch):
@@ -171,7 +167,7 @@ def test_question_is_a_photo_with_the_jellyfin_cover(db, tg, monkeypatch):
     ev.state = "due"
     db.commit()
     assert tgflow.send_due_questions() == 1
-    assert photos and photos[0][0] == b"JPEG" and "Rating?" in photos[0][1] and not tg.sent
+    assert photos and photos[0][0] == b"JPEG" and "What do you want to do?" in photos[0][1] and not tg.sent
     db.refresh(ev)
     assert ev.tg_message_id == 7
 
@@ -222,30 +218,104 @@ def test_stale_due_cycle_is_dropped_without_asking(db, tg):
 
 def test_rate_then_keep(db, tg):
     ev = asked(db, tg)
-    tap(f"r:{ev.id}:7", 101)
-    db.refresh(ev)
-    # the rating is held back until the extras step is finished
-    assert ev.state == "asked_extras" and ev.rating == 7 and ev.lb_status == "none"
-    assert [d for _, d in tg.edits[-1][3][0]] == [f"l:{ev.id}", f"f:{ev.id}"]
+    rate(ev, 7)
     tap(f"f:{ev.id}", 101)
     db.refresh(ev)
-    assert ev.state == "asked_delete" and ev.lb_status == "pending"
+    # nothing is queued before the last answer
+    assert ev.state == "asked_delete" and ev.lb_status == "none"
     _, _, text, kb = tg.edits[-1]
     assert "3.5 ★" in text and "Delete movie?" in text
-    assert [d for _, d in kb[0]] == [f"d:{ev.id}:y", f"d:{ev.id}:n"]
+    assert [d for row in kb for _, d in row] == [f"d:{ev.id}:n", f"d:{ev.id}:y", f"b:{ev.id}"]
 
     tap(f"d:{ev.id}:n", 101)
     db.refresh(ev)
-    assert ev.state == "kept"
+    assert ev.state == "kept" and ev.lb_status == "pending" and ev.rating == 7
     assert tg.edits[-1][3] == [] and "Kept" in tg.edits[-1][2]
 
 
-def test_skip_rating_records_no_rating(db, tg):
+def test_back_walks_through_every_step(db, tg):
     ev = asked(db, tg)
-    tap(f"s:{ev.id}", 101)
+    rate(ev, 7)
+    tap(f"f:{ev.id}", 101)
+    tap(f"d:{ev.id}:y", 101)
+    seen = []
+    for _ in range(5):
+        tap(f"b:{ev.id}", 101)
+        db.refresh(ev)
+        seen.append(ev.state)
+    assert seen == ["asked_delete", "asked_extras", "asked_stars", "asked_date", "asked_rating"]
+    assert ev.lb_status == "none"
+
+
+def test_just_watched_without_a_date(db, tg):
+    ev = asked(db, tg)
+    tap(f"p:{ev.id}:w", 101)
+    tap(f"t:{ev.id}:n", 101)
     db.refresh(ev)
-    assert ev.state == "asked_delete" and ev.rating is None and ev.lb_status == "pending"
-    assert "no rating" in tg.edits[-1][2]
+    assert ev.state == "asked_delete" and ev.lb_no_date and "no date" in tg.edits[-1][2]
+    tap(f"d:{ev.id}:n", 101)
+    db.refresh(ev)
+    assert ev.state == "kept" and ev.lb_status == "pending" and ev.rating is None
+
+
+def test_other_date_by_message(db, tg):
+    ev = asked(db, tg)
+    tap(f"p:{ev.id}:w", 101)
+    tap(f"t:{ev.id}:o", 101)
+    message("31.02.2024")
+    assert "Not a valid date" in tg.edits[-1][2]
+    message("12.03.2024")
+    db.refresh(ev)
+    assert ev.state == "asked_delete" and ev.lb_date == datetime(2024, 3, 12, 12)
+    assert "12.03.2024" in tg.edits[-1][2]
+
+
+def test_todays_date_is_marked_but_not_in_the_finished_message(db, tg):
+    ev = asked(db, tg)
+    assert "(today)" in tg.sent[0][1]
+    tap(f"p:{ev.id}:w", 101)
+    assert "(today)" in tg.edits[-1][3][0][0][0]
+    tap(f"t:{ev.id}:d", 101)
+    assert "(today)" in tg.edits[-1][2]
+    tap(f"d:{ev.id}:n", 101)
+    assert "(today)" not in tg.edits[-1][2]
+
+
+def test_only_delete_logs_nothing(db, tg, rd):
+    ev = asked(db, tg)
+    ev.arr_id = 1
+    db.commit()
+    tap(f"x:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.state == "confirm_delete" and ev.lb_status == "skipped" and rd.deleted == []
+    tap(f"c:{ev.id}:y", 101)
+    db.refresh(ev)
+    assert ev.state == "deleted" and rd.deleted == [1] and ev.lb_status == "skipped"
+    assert "not logged" in tg.edits[-1][2] and "Letterboxd" not in tg.edits[-1][2]
+
+
+def test_back_from_only_delete_returns_to_the_first_question(db, tg):
+    ev = asked(db, tg)
+    tap(f"x:{ev.id}", 101)
+    tap(f"b:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.state == "asked_rating" and ev.lb_status == "none"
+
+
+def test_unanswered_delete_question_queues_the_entry_and_removes_back(db, tg):
+    ev = asked(db, tg)
+    tap(f"p:{ev.id}:w", 101)
+    tap(f"t:{ev.id}:d", 101)
+    db.refresh(ev)
+    ev.updated_at = datetime.utcnow() - tgflow.EXTRAS_TIMEOUT - timedelta(minutes=1)
+    db.commit()
+    assert tgflow.finish_stale_extras() == 1
+    db.refresh(ev)
+    assert ev.state == "asked_delete" and ev.lb_status == "pending"
+    assert len(tg.edits[-1][3]) == 1
+    tap(f"b:{ev.id}", 101)
+    db.refresh(ev)
+    assert ev.state == "asked_delete"
 
 
 def test_delete_needs_two_confirmations(db, tg, rd, tmp_path):
@@ -265,7 +335,7 @@ def test_cancelling_the_confirmation_returns_to_the_question(db, tg):
     ev = add_cycle(db, state="confirm_delete")
     ev.tg_message_id = 101
     db.commit()
-    tap(f"c:{ev.id}:n", 101)
+    tap(f"b:{ev.id}", 101)
     db.refresh(ev)
     assert ev.state == "asked_delete" and "Delete movie?" in tg.edits[-1][2]
 
@@ -274,7 +344,7 @@ def test_cancelling_the_confirmation_returns_to_the_question(db, tg):
 
 def test_repeated_or_out_of_order_taps_change_nothing(db, tg):
     ev = asked(db, tg)
-    tap(f"r:{ev.id}:7", 101)
+    rate(ev, 7)
     edits = len(tg.edits)
     tap(f"r:{ev.id}:9", 101)                      # second rating
     tap(f"c:{ev.id}:y", 101)                      # confirm without asking
@@ -285,7 +355,7 @@ def test_repeated_or_out_of_order_taps_change_nothing(db, tg):
 
 def test_tap_on_a_different_message_is_rejected(db, tg):
     ev = asked(db, tg)
-    tap(f"r:{ev.id}:7", 999)
+    tap(f"p:{ev.id}:r", 999)
     db.refresh(ev)
     assert ev.state == "asked_rating" and ev.rating is None
     assert tg.answers[-1][1] == "Bereits erledigt"
@@ -293,29 +363,31 @@ def test_tap_on_a_different_message_is_rejected(db, tg):
 
 def test_taps_from_another_chat_are_ignored_completely(db, tg):
     ev = asked(db, tg)
-    tap(f"r:{ev.id}:7", 101, chat="777")
+    tap(f"p:{ev.id}:r", 101, chat="777")
     db.refresh(ev)
     assert ev.state == "asked_rating" and tg.answers == [] and tg.edits == []
 
 
 def test_out_of_range_rating_is_rejected(db, tg):
     ev = asked(db, tg)
+    tap(f"p:{ev.id}:r", 101)
+    tap(f"t:{ev.id}:d", 101)
     tap(f"r:{ev.id}:11", 101)
     tap(f"r:{ev.id}:0", 101)
     db.refresh(ev)
-    assert ev.state == "asked_rating" and ev.rating is None
+    assert ev.state == "asked_stars" and ev.rating is None
 
 
 def test_parse_callback_only_accepts_our_own_format():
     assert tgflow.parse_callback("r:5:7") == ("r", 5, "7")
-    assert tgflow.parse_callback("s:5") == ("s", 5, None)
+    assert tgflow.parse_callback("b:5") == ("b", 5, None)
     assert tgflow.parse_callback("d:5:y") == ("d", 5, "y")
-    for bad in (None, "", "x:1:2", "r:a:1", "r:1:2:3", "d:1:z", "../etc"):
+    for bad in (None, "", "q:1:2", "r:a:1", "r:1:2:3", "d:1:zz", "../etc"):
         assert tgflow.parse_callback(bad) is None
 
 
 def test_half_star_labels():
-    assert [tgflow._half_label(i) for i in (1, 2, 3, 9, 10)] == ["½", "1", "1½", "4½", "5"]
+    assert tgflow._rating_text(10) == "5 ★"
     assert [tgflow._star_label(i) for i in (1, 2, 3, 9, 10)] == ["½", "★", "★½", "★★★★½", "★★★★★"]
     assert tgflow._rating_text(None) == "no rating"
     assert tgflow._rating_text(9) == "4.5 ★"
@@ -323,15 +395,16 @@ def test_half_star_labels():
 
 def test_logbook_records_the_conversation(db, tg):
     ev = asked(db, tg)
-    tap(f"r:{ev.id}:8", 101)
+    rate(ev, 8)
     tap(f"f:{ev.id}", 101)
     tap(f"d:{ev.id}:n", 101)
     texts = [e.text for e in db.scalars(select(EventLog).order_by(EventLog.id))]
     assert texts == [
-        "Dune: rating question sent",
+        "Dune: question sent",
+        "Dune: you chose Rate",
         "Dune: you chose 4 ★",
-        "Dune: rating queued for Letterboxd",
         "Dune: “Delete?” answered with Keep",
+        "Dune: rating queued for Letterboxd",
     ]
     assert all(e.source == "telegram" for e in db.scalars(select(EventLog)))
 
@@ -443,7 +516,7 @@ def test_delete_is_refused_when_the_radarr_id_belongs_to_another_movie(db, tg, r
     db.refresh(ev)
     assert ev.state == "confirm_delete" and rd.deleted == [] and rd.jf_notified == []
     assert "different movie" in tg.edits[-1][2]
-    assert [d for row in tg.edits[-1][3] for _, d in row] == [f"c:{ev.id}:y", f"c:{ev.id}:n"]
+    assert [d for row in tg.edits[-1][3] for _, d in row] == [f"c:{ev.id}:y", f"b:{ev.id}"]
 
 
 def test_radarr_failure_keeps_the_cycle_retryable(db, tg, rd):
@@ -566,9 +639,16 @@ def message(text, chat=CHAT):
     tgflow.handle_update({"update_id": 1, "message": {"message_id": 7, "text": text, "chat": {"id": int(chat)}}})
 
 
+def rate(ev, stars, message_id=101):
+    """Rate with the detected date."""
+    tap(f"p:{ev.id}:r", message_id)
+    tap(f"t:{ev.id}:d", message_id)
+    tap(f"r:{ev.id}:{stars}", message_id)
+
+
 def in_extras(db, tg):
     ev = asked(db, tg)
-    tap(f"r:{ev.id}:8", 101)
+    rate(ev, 8)
     db.refresh(ev)
     assert ev.state == "asked_extras"
     return ev
@@ -585,7 +665,7 @@ def test_like_toggles_and_is_kept_with_the_entry(db, tg):
     tap(f"l:{ev.id}", 101)
     tap(f"f:{ev.id}", 101)
     db.refresh(ev)
-    assert ev.lb_like is True and ev.lb_status == "pending" and "♥" in tg.edits[-1][2]
+    assert ev.lb_like is True and ev.state == "asked_delete" and "♥" in tg.edits[-1][2]
 
 
 def test_a_plain_message_becomes_the_review_text(db, tg):
@@ -599,7 +679,7 @@ def test_a_plain_message_becomes_the_review_text(db, tg):
     assert ev.lb_review.startswith("Besser")
     tap(f"f:{ev.id}", 101)
     db.refresh(ev)
-    assert ev.lb_status == "pending" and "Review" in tg.edits[-1][2]
+    assert ev.state == "asked_delete" and "Review" in tg.edits[-1][2]
     log = " ".join(r.text for r in db.scalars(select(EventLog)))
     assert "Starker Film" not in log                      # the text itself is not logged
 
@@ -609,7 +689,7 @@ def test_messages_from_other_chats_commands_and_wrong_state_are_ignored(db, tg):
     message("hallo")
     db.refresh(ev)
     assert ev.lb_review is None
-    tap(f"r:{ev.id}:8", 101)
+    rate(ev, 8)
     message("fremd", chat="777")
     message("/start")
     message("")
@@ -645,8 +725,3 @@ def test_unanswered_extras_finish_by_themselves(db, tg):
     assert tgflow.finish_stale_extras() == 0
 
 
-def test_skipping_the_rating_has_no_extras_step(db, tg):
-    ev = asked(db, tg)
-    tap(f"s:{ev.id}", 101)
-    db.refresh(ev)
-    assert ev.state == "asked_delete"

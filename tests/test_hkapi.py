@@ -279,3 +279,18 @@ def test_radarr_link_base_prefers_the_public_url(monkeypatch):
     assert hkapi.radarr_web_url() == "http://radarr:7878/radarr"
     monkeypatch.setenv("RADARR_PUBLIC_URL", "https://r.example.com/radarr/")
     assert hkapi.radarr_web_url() == "https://r.example.com/radarr"
+
+
+def test_web_rating_marks_an_unwatched_movie_without_a_new_question(db, monkeypatch):
+    m = movie(db, 9, played=False, last=None, jf_item_id="abc")
+    marked = []
+    monkeypatch.setattr(hkapi.jellyfin, "jellyfin_configured", lambda: True)
+    monkeypatch.setattr(hkapi.jellyfin, "resolve_user_id", lambda: "u")
+    monkeypatch.setattr(hkapi.jellyfin, "mark_played",
+                        lambda u, i, d=None: marked.append((u, i, d)) or {"last_played": NOW})
+    out = hkapi.transfer(hkapi.TransferRequest(ids=[m.id], date_mode="none", mark_played=True))
+    assert out["queued"] == 1 and out["warnings"] == [] and marked == [("u", "abc", None)]
+    db.refresh(m)
+    assert m.jf_played and m.jf_last_played == NOW
+    state = {"played": True, "last_played": NOW, "item_id": "abc"}
+    assert housekeeper.observe_state(db, m, state, from_event=True) == "noop"

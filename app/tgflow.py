@@ -1,17 +1,21 @@
 """Housekeeper, Telegram part: ask for a rating, then whether to delete.
 
-Flow of a ``WatchEvent`` (state in brackets)::
+Flow of a ``WatchEvent`` (state in brackets); every step has a Back button::
 
-    due ──send──> "Rating?" (asked_rating)
-        ──star──> "Anything else for Letterboxd?" (asked_extras: like button,
-                  a plain message becomes the review text, "Fertig")
-        ──Done / timeout──> "Delete movie?" (asked_delete)
-        ──skip (no rating)──> "Delete movie?" (asked_delete)
-        ──Keep──> kept
-        ──Delete──> "Really delete?" (confirm_delete)
-            ──Yes──> deleting ──> deleted (Radarr removes files + movie and
-                                  adds the import exclusion; Jellyfin is told)
-            ──Cancel──> back to asked_delete
+    due ──send──> "What do you want to do?" (asked_rating)
+        ──Rate──────────> date (asked_date) ──> stars (asked_stars)
+                          ──> like / review (asked_extras) ──> "Delete movie?"
+        ──Just watched──> date (asked_date) ──> "Delete movie?" (asked_delete)
+        ──Only delete───> "Really delete?" (confirm_delete), nothing is logged
+
+    date: the detected day, another day (asked_other_date: yesterday, a week
+          ago or a message DD.MM.YYYY) or no date
+    "Delete movie?" ──Keep──> kept
+                    ──Delete──> "Really delete?" ──Yes──> deleting ──> deleted
+
+The Letterboxd entry is queued only on Keep or on the confirmed delete, so
+Back can still change everything. Left unanswered it is queued after
+``EXTRAS_TIMEOUT``; from then on the answers can no longer be changed.
 
 Rules that keep the destructive step safe:
 
@@ -33,7 +37,7 @@ import os
 import re
 import threading
 import time
-from datetime import timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -54,13 +58,12 @@ ASYNC_DELETE = True
 # A cycle stuck in "deleting" (crash mid-delete) is looked at after this long.
 STUCK_DELETE_AFTER = timedelta(minutes=10)
 
-# The Letterboxd entry is only queued once the extras step is finished, so
-# like and review end up in the same diary entry. Without an answer the step
-# finishes by itself after this long and the rating is sent as it is.
+# Without an answer to the like/review or delete question the Letterboxd entry
+# is queued as it is after this long.
 EXTRAS_TIMEOUT = timedelta(minutes=15)
 MAX_REVIEW_CHARS = 4000
 
-_CALLBACK_RE = re.compile(r"^([rsdclf]):(\d+)(?::(\d+|[yn]))?$")
+_CALLBACK_RE = re.compile(r"^([bcdflprtx]):(\d+)(?::(\d+|[a-z]))?$")
 
 
 class Reply(NamedTuple):
@@ -84,31 +87,46 @@ def _rating_text(rating) -> str:
     return f"{rating / 2:g} ★"
 
 
-def _half_label(i: int) -> str:
-    whole, half = divmod(i, 2)
-    if whole == 0:
-        return "½"
-    return f"{whole}½" if half else str(whole)
-
-
 def _star_label(i: int) -> str:
     """½, ★, ★½, ★★, … ★★★★★ for 1..10 half stars."""
     whole, half = divmod(i, 2)
     return "★" * whole + ("½" if half else "")
 
 
-def rating_keyboard(cycle_id: int):
+def _back(cycle_id: int):
+    return [("← Back", f"b:{cycle_id}")]
+
+
+def choose_keyboard(cycle_id: int):
+    return [[("★ Rate", f"p:{cycle_id}:r")],
+            [("👁 Just watched", f"p:{cycle_id}:w")],
+            [("🗑 Only delete", f"x:{cycle_id}")]]
+
+
+def date_keyboard(cycle_id: int, detected: str):
+    return [[(f"📅 {detected}", f"t:{cycle_id}:d")],
+            [("🗓 Other date", f"t:{cycle_id}:o")],
+            [("∅ No date", f"t:{cycle_id}:n")],
+            _back(cycle_id)]
+
+
+def other_date_keyboard(cycle_id: int):
+    return [[("Yesterday", f"t:{cycle_id}:y"), ("A week ago", f"t:{cycle_id}:w")],
+            _back(cycle_id)]
+
+
+def stars_keyboard(cycle_id: int):
     stars = [(_star_label(i), f"r:{cycle_id}:{i}") for i in range(1, 11)]
-    rows = [stars[i:i + 2] for i in range(0, 10, 2)]
-    return rows + [[("Skip rating →", f"s:{cycle_id}")]]
+    return [stars[i:i + 2] for i in range(0, 10, 2)] + [_back(cycle_id)]
 
 
-def delete_keyboard(cycle_id: int):
-    return [[("Delete", f"d:{cycle_id}:y"), ("Keep", f"d:{cycle_id}:n")]]
+def delete_keyboard(cycle_id: int, back: bool):
+    rows = [[("✅ Keep", f"d:{cycle_id}:n"), ("🗑 Delete", f"d:{cycle_id}:y")]]
+    return rows + [_back(cycle_id)] if back else rows
 
 
 def confirm_keyboard(cycle_id: int):
-    return [[("Yes, delete it", f"c:{cycle_id}:y"), ("Cancel", f"c:{cycle_id}:n")]]
+    return [[("Yes, delete it", f"c:{cycle_id}:y")], _back(cycle_id)]
 
 
 def _watched_day(ev) -> str:
@@ -116,18 +134,52 @@ def _watched_day(ev) -> str:
     return ev.watched_at.replace(tzinfo=timezone.utc).astimezone().strftime("%d.%m.%Y")
 
 
-def _ask_rating_text(ev) -> str:
-    return f"🎬 {_title(ev)} – watched on {_watched_day(ev)}.\nRating?"
+def _day_text(dt) -> str:
+    return dt.replace(tzinfo=timezone.utc).astimezone().strftime("%d.%m.%Y")
 
 
-def _summary(ev) -> str:
-    extra = (" · ♥" if ev.lb_like else "") + (" · Review" if ev.lb_review else "")
-    return f"{_title(ev)} · {_rating_text(ev.rating)}{extra}"
+def _day_label(dt) -> str:
+    """The day for a question or button: today's date is marked as such. Not
+    for finished messages, which stay in the chat long after "today"."""
+    text = _day_text(dt)
+    return f"{text} (today)" if text == date.today().strftime("%d.%m.%Y") else text
+
+
+def _noon(day: date) -> datetime:
+    """A picked day as a naive timestamp (noon: same day in any timezone)."""
+    return datetime(day.year, day.month, day.day, 12)
+
+
+def parse_day(text: str):
+    """``DD.MM.YYYY`` (not in the future) as a timestamp, else ``None``."""
+    try:
+        day = datetime.strptime(text.strip(), "%d.%m.%Y").date()
+    except ValueError:
+        return None
+    if day.year < 1890 or day > date.today():
+        return None
+    return _noon(day)
+
+
+def _summary(ev, day=_day_text) -> str:
+    """The title with everything chosen so far."""
+    if ev.lb_status == "skipped":
+        return f"{_title(ev)} · not logged"
+    bits = [_title(ev)]
+    if ev.rating is not None:
+        bits.append(_rating_text(ev.rating))
+    if ev.lb_like:
+        bits.append("♥")
+    if ev.lb_review:
+        bits.append("Review")
+    bits.append("no date" if ev.lb_no_date else day(ev.lb_date or ev.watched_at))
+    return " · ".join(bits)
 
 
 def extras_keyboard(cycle_id: int, like: bool):
     return [[("♥ Liked ✓" if like else "♥ Like", f"l:{cycle_id}"),
-             ("Done ✓", f"f:{cycle_id}")]]
+             ("Done ✓", f"f:{cycle_id}")],
+            _back(cycle_id)]
 
 
 def _extras_text(ev) -> str:
@@ -135,14 +187,28 @@ def _extras_text(ev) -> str:
     if ev.lb_review:
         snippet = ev.lb_review if len(ev.lb_review) <= 200 else ev.lb_review[:200] + "…"
         review = f"\nReview: „{snippet}“"
-    return (f"{_title(ev)} · {_rating_text(ev.rating)}\n"
-            "Anything else for Letterboxd? Send me a message to use it as "
-            "the review text, or tap ♥ Like. “Done” continues."
+    return (f"{_summary(ev, _day_label)}\n"
+            "Like it, or send me a message as a review. Both optional."
             f"{review}")
 
 
-def _ask_delete_text(ev) -> str:
-    return f"{_summary(ev)}\nDelete movie?"
+def _screen(ev):
+    """``(text, keyboard)`` of the step the cycle is in."""
+    cid, state = ev.id, ev.state
+    if state == "asked_rating":
+        return (f"🎬 {_title(ev)} – watched on {_day_label(ev.watched_at)}.\nWhat do you want to do?",
+                choose_keyboard(cid))
+    if state == "asked_date":
+        return f"{_title(ev)}\nWhen did you watch it?", date_keyboard(cid, _day_label(ev.watched_at))
+    if state == "asked_other_date":
+        return (f"{_title(ev)}\nPick a day, or send me a date as DD.MM.YYYY.",
+                other_date_keyboard(cid))
+    if state == "asked_stars":
+        return f"{_summary(ev, _day_label)}\nHow many stars?", stars_keyboard(cid)
+    if state == "asked_extras":
+        return _extras_text(ev), extras_keyboard(cid, bool(ev.lb_like))
+    return (f"{_summary(ev, _day_label)}\nDelete movie?",
+            delete_keyboard(cid, back=ev.lb_status == "none"))
 
 
 def _file_size_text(db, ev) -> str:
@@ -172,7 +238,8 @@ def _final_text(ev, line: str) -> str:
 def lb_line(ev) -> str:
     """The Letterboxd status line for a finished message ('' when nothing is
     queued or sent)."""
-    what = "rating" if ev.rating is not None else "diary entry"
+    what = ("rating" if ev.rating is not None
+            else "watched mark" if ev.lb_no_date else "diary entry")
     return {
         "pending": f"\nLetterboxd: the {what} is queued.",
         "sent": f"\nLetterboxd: ✓ {what} sent.",
@@ -198,9 +265,10 @@ def parse_callback(data: str):
 # --- sending the questions -------------------------------------------------
 
 def _send_question(ev, chat) -> dict:
-    """The rating question, as a photo message with the Jellyfin cover when
+    """The first question, as a photo message with the Jellyfin cover when
     there is one; plain text otherwise (also if Telegram rejects the image)."""
-    text, keyboard = _ask_rating_text(ev), rating_keyboard(ev.id)
+    text = f"🎬 {_title(ev)} – watched on {_day_label(ev.watched_at)}.\nWhat do you want to do?"
+    keyboard = choose_keyboard(ev.id)
     cover = jellyfin.get_cover(ev.jellyfin_item_id)
     if cover:
         try:
@@ -274,7 +342,7 @@ def send_due_questions() -> int:
                 ev.tg_message_id = msg.get("message_id")
                 log_event(
                     "housekeeper", "telegram",
-                    f"{ev.title}: rating question sent",
+                    f"{ev.title}: question sent",
                     detail=f"sendMessage → message_id {ev.tg_message_id} · Cycle {ev.id}",
                     tmdb_id=ev.tmdb_id, title=ev.title, db=db,
                 )
@@ -298,71 +366,123 @@ def _log(db, ev, text, detail, status="ok", source="telegram"):
     )
 
 
-def _finish_extras(db, ev, how: str) -> None:
-    """Queue the rating (with like/review) for Letterboxd and move on to the
-    delete question. Caller commits."""
+def _queue(db, ev, how: str) -> None:
+    """Queue the Letterboxd entry, once. Caller commits."""
+    if ev.lb_status != "none":
+        return   # already queued or sent, or nothing is to be logged
     ev.lb_status = "pending"
-    ev.state = "asked_delete"
+    what = ("rating" if ev.rating is not None
+            else "watched mark" if ev.lb_no_date else "diary entry")
     bits = [b for b in (
         "♥" if ev.lb_like else "",
         f"review {len(ev.lb_review)} chars" if ev.lb_review else "") if b]
-    _log(db, ev, f"{ev.title}: rating queued for Letterboxd"
+    _log(db, ev, f"{ev.title}: {what} queued for Letterboxd"
          + (f" ({', '.join(bits)})" if bits else ""), how)
+
+
+def _reply(ev, toast: str) -> Reply:
+    return Reply(*_screen(ev), toast)
+
+
+def _set_date(ev, day, no_date: bool = False) -> Reply:
+    ev.lb_date, ev.lb_no_date = day, no_date
+    ev.state = "asked_stars" if ev.tg_path == "rate" else "asked_delete"
+    return _reply(ev, "No date" if no_date else _day_text(day or ev.watched_at))
+
+
+def _go_back(ev):
+    """The step before the current one, or ``None`` if there is no way back."""
+    state = ev.state
+    if state == "confirm_delete":
+        if ev.tg_path == "delete":
+            ev.lb_status = "none"
+            return "asked_rating"
+        return "asked_delete"
+    if state == "asked_delete":
+        if ev.lb_status != "none":
+            return None
+        return "asked_extras" if ev.tg_path == "rate" else "asked_date"
+    return {
+        "asked_date": "asked_rating",
+        "asked_other_date": "asked_date",
+        "asked_stars": "asked_date",
+        "asked_extras": "asked_stars",
+    }.get(state)
 
 
 def _apply(db, ev, action: str, arg):
     """Apply one tap to ``ev`` (caller commits). Returns ``None`` when the tap
     is not valid in the current state, else a :class:`Reply`."""
     cid = ev.id
+    how = f"callback {action}:{cid}" + (f":{arg}" if arg else "")
 
-    if action in ("r", "s") and ev.state == "asked_rating":
-        if action == "r":
-            if arg is None or not arg.isdigit() or not 1 <= int(arg) <= 10:
-                return None
-            ev.rating = int(arg)
-            ev.lb_like = False
-            ev.lb_status = "none"   # queued once the extras step is finished
-            ev.state = "asked_extras"
-            _log(db, ev, f"{ev.title}: you chose {_rating_text(ev.rating)}",
-                 f"callback r:{cid}:{ev.rating}")
-            return Reply(_extras_text(ev), extras_keyboard(cid, False), _rating_text(ev.rating))
-        ev.rating = None
-        ev.lb_status = "pending"   # still logged in the diary, just without stars
-        ev.state = "asked_delete"
-        _log(db, ev, f"{ev.title}: rating skipped, diary entry without rating queued",
-             f"callback s:{cid}")
-        return Reply(_ask_delete_text(ev), delete_keyboard(cid), _rating_text(ev.rating))
+    if action == "b":
+        previous = _go_back(ev)
+        if previous is None:
+            return None
+        ev.state = previous
+        return _reply(ev, "Back")
+
+    if action == "p" and ev.state == "asked_rating" and arg in ("r", "w"):
+        ev.tg_path = "rate" if arg == "r" else "watched"
+        if arg == "w":   # may be left over from going back out of "Rate"
+            ev.rating, ev.lb_like, ev.lb_review = None, None, None
+        ev.state = "asked_date"
+        _log(db, ev, f"{ev.title}: you chose {'Rate' if arg == 'r' else 'Just watched'}", how)
+        return _reply(ev, "OK")
+
+    if action == "x" and ev.state == "asked_rating":
+        ev.tg_path = "delete"
+        ev.rating, ev.lb_like, ev.lb_review = None, None, None
+        ev.lb_status = "skipped"   # no diary entry at all
+        ev.state = "confirm_delete"   # deleting always needs a confirmation
+        _log(db, ev, f"{ev.title}: delete without logging requested, confirmation follows", how)
+        return Reply(_confirm_text(db, ev), confirm_keyboard(cid), "Please confirm")
+
+    if action == "t" and ev.state == "asked_date":
+        if arg == "o":
+            ev.state = "asked_other_date"
+            return _reply(ev, "OK")
+        if arg == "d":
+            return _set_date(ev, None)
+        if arg == "n":
+            return _set_date(ev, None, no_date=True)
+        return None
+
+    if action == "t" and ev.state == "asked_other_date" and arg in ("y", "w"):
+        return _set_date(ev, _noon(date.today() - timedelta(days=1 if arg == "y" else 7)))
+
+    if action == "r" and ev.state == "asked_stars":
+        if arg is None or not arg.isdigit() or not 1 <= int(arg) <= 10:
+            return None
+        ev.rating = int(arg)
+        ev.state = "asked_extras"
+        _log(db, ev, f"{ev.title}: you chose {_rating_text(ev.rating)}", how)
+        return _reply(ev, _rating_text(ev.rating))
 
     if action == "l" and ev.state == "asked_extras":
         ev.lb_like = not ev.lb_like
-        _log(db, ev, f"{ev.title}: like {'set' if ev.lb_like else 'removed'}",
-             f"callback l:{cid}")
-        return Reply(_extras_text(ev), extras_keyboard(cid, ev.lb_like),
-                     "♥ noted" if ev.lb_like else "Like removed")
+        _log(db, ev, f"{ev.title}: like {'set' if ev.lb_like else 'removed'}", how)
+        return _reply(ev, "♥ noted" if ev.lb_like else "Like removed")
 
     if action == "f" and ev.state == "asked_extras":
-        _finish_extras(db, ev, f"callback f:{cid}")
-        return Reply(_ask_delete_text(ev), delete_keyboard(cid), "Weiter")
+        ev.state = "asked_delete"
+        return _reply(ev, "Done")
 
     if action == "d" and ev.state == "asked_delete" and arg in ("y", "n"):
         if arg == "n":
             ev.state = "kept"
-            _log(db, ev, f"{ev.title}: “Delete?” answered with Keep",
-                 f"callback d:{cid}:n")
+            _log(db, ev, f"{ev.title}: “Delete?” answered with Keep", how)
+            _queue(db, ev, how)
             return Reply(_finished(ev, "✅ Kept."), [], "Kept")
         ev.state = "confirm_delete"
-        _log(db, ev, f"{ev.title}: delete requested, confirmation follows",
-             f"callback d:{cid}:y")
+        _log(db, ev, f"{ev.title}: delete requested, confirmation follows", how)
         return Reply(_confirm_text(db, ev), confirm_keyboard(cid), "Please confirm")
 
-    if action == "c" and ev.state == "confirm_delete" and arg in ("y", "n"):
-        if arg == "n":
-            ev.state = "asked_delete"
-            _log(db, ev, f"{ev.title}: delete cancelled", f"callback c:{cid}:n")
-            return Reply(_ask_delete_text(ev), delete_keyboard(cid), "Abgebrochen")
+    if action == "c" and ev.state == "confirm_delete" and arg == "y":
         ev.state = "deleting"
-        _log(db, ev, f"{ev.title}: delete confirmed, running",
-             f"callback c:{cid}:y")
+        _log(db, ev, f"{ev.title}: delete confirmed, running", how)
+        _queue(db, ev, how)
         return Reply(_final_text(ev, "🗑 Deleting …"), [], "Deleting", delete=True)
 
     return None
@@ -450,8 +570,8 @@ def _answer(cb_id, text) -> None:
 
 
 def handle_message(msg: dict) -> None:
-    """A plain message from the configured chat is the review text of the
-    cycle that is in the extras step (if any). Everything else is ignored."""
+    """A plain message from the configured chat is the date or the review text
+    of the cycle that is waiting for one. Everything else is ignored."""
     chat = str((msg.get("chat") or {}).get("id", ""))
     text = (msg.get("text") or "").strip()
     if not telegram.configured() or chat != telegram.chat_id() or not text or text.startswith("/"):
@@ -461,15 +581,25 @@ def handle_message(msg: dict) -> None:
         db = SessionLocal()
         try:
             ev = db.scalar(select(WatchEvent).where(
-                WatchEvent.state == "asked_extras", WatchEvent.tg_message_id.is_not(None)
-            ).order_by(WatchEvent.id.desc()))
+                WatchEvent.state.in_(("asked_other_date", "asked_extras")),
+                WatchEvent.tg_message_id.is_not(None),
+            ).order_by(WatchEvent.updated_at.desc()))   # the one tapped last
             if ev is None:
                 return
-            ev.lb_review = text[:MAX_REVIEW_CHARS]
-            _log(db, ev, f"{ev.title}: review text received ({len(ev.lb_review)} chars)",
-                 f"message in chat · Cycle {ev.id}")
-            target = (ev.tg_chat_id or chat, ev.tg_message_id, _extras_text(ev),
-                      extras_keyboard(ev.id, bool(ev.lb_like)))
+            if ev.state == "asked_other_date":
+                day = parse_day(text)
+                if day is None:
+                    screen = _screen(ev)
+                    screen = (screen[0] + "\n⚠️ Not a valid date (not in the future).", screen[1])
+                else:
+                    reply = _set_date(ev, day)
+                    screen = (reply.text, reply.keyboard)
+            else:
+                ev.lb_review = text[:MAX_REVIEW_CHARS]
+                _log(db, ev, f"{ev.title}: review text received ({len(ev.lb_review)} chars)",
+                     f"message in chat · Cycle {ev.id}")
+                screen = _screen(ev)
+            target = (ev.tg_chat_id or chat, ev.tg_message_id, *screen)
             db.commit()
         except Exception:
             db.rollback()
@@ -480,17 +610,22 @@ def handle_message(msg: dict) -> None:
 
 
 def finish_stale_extras() -> int:
-    """Finish extras steps nobody answered, so the rating is not held back
-    forever. Returns how many were finished."""
-    done = []
+    """Queue what was answered when the like/review or delete question stays
+    open, so a rating is not held back forever. Returns how many."""
+    done, count = [], 0
     with housekeeper._lock:
         db = SessionLocal()
         try:
             cutoff = housekeeper._now() - EXTRAS_TIMEOUT
             for ev in db.scalars(select(WatchEvent).where(
-                    WatchEvent.state == "asked_extras", WatchEvent.updated_at < cutoff)):
-                _finish_extras(db, ev, f"timeout after {int(EXTRAS_TIMEOUT.total_seconds() // 60)} min")
-                done.append((ev.tg_chat_id, ev.tg_message_id, _ask_delete_text(ev), delete_keyboard(ev.id)))
+                    WatchEvent.state.in_(("asked_extras", "asked_delete", "confirm_delete")),
+                    WatchEvent.lb_status == "none", WatchEvent.updated_at < cutoff)):
+                _queue(db, ev, f"timeout after {int(EXTRAS_TIMEOUT.total_seconds() // 60)} min")
+                if ev.state == "asked_extras":
+                    ev.state = "asked_delete"
+                if ev.state == "asked_delete":   # the Back button is gone now
+                    done.append((ev.tg_chat_id, ev.tg_message_id, *_screen(ev)))
+                count += 1
             db.commit()
         except Exception:
             db.rollback()
@@ -500,7 +635,7 @@ def finish_stale_extras() -> int:
     for chat, message_id, text, keyboard in done:
         if chat and message_id:
             _edit(chat, message_id, text, keyboard)
-    return len(done)
+    return count
 
 
 def handle_update(update: dict) -> None:

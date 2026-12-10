@@ -134,7 +134,8 @@ def _ensure_schema():
         }
         for column, ddl in (
             ("lb_like", "BOOLEAN"), ("lb_review", "TEXT"), ("lb_tags", "TEXT"),
-            ("tg_text", "TEXT"),
+            ("tg_text", "TEXT"), ("lb_no_date", "BOOLEAN"),
+            ("lb_date", "DATETIME"), ("tg_path", "TEXT"),
         ):
             if have and column not in have:
                 conn.exec_driver_sql(f"ALTER TABLE watch_events ADD COLUMN {column} {ddl}")
@@ -938,6 +939,7 @@ def api_housekeeper_cycles(limit: int = 100):
                 "due_at": r.due_at.isoformat() if r.due_at else None,
                 "rating": r.rating,
                 "lb_status": r.lb_status,
+                "no_date": bool(r.lb_no_date),
             }
             for r in rows
         ]

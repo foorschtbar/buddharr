@@ -87,7 +87,8 @@ def process_pending() -> int:
                 return 0
             snap = {
                 "id": ev.id, "tmdb_id": ev.tmdb_id, "title": ev.title,
-                "rating": ev.rating, "watched_at": ev.watched_at,
+                "rating": ev.rating, "watched_at": ev.lb_date or ev.watched_at,
+                "no_date": bool(ev.lb_no_date),
                 "film_id": ev.lb_film_id,
                 "like": bool(ev.lb_like), "review": ev.lb_review,
                 "tags": [t for t in (ev.lb_tags or "").split(",") if t.strip()],
@@ -110,8 +111,10 @@ def process_pending() -> int:
                 raise letterboxd.LetterboxdError("Movie has no TMDB id", kind="client")
             film_id = letterboxd.find_film_id(snap["tmdb_id"])
         rel = letterboxd.film_relationship(film_id)
-        rewatch = snap["seen_before"] or bool(rel.get("watched") or rel.get("diaryEntries"))
-        day = _local_date(snap["watched_at"])
+        day = None if snap["no_date"] else _local_date(snap["watched_at"])
+        # without a date there is no diary entry that could be a rewatch
+        rewatch = day is not None and (
+            snap["seen_before"] or bool(rel.get("watched") or rel.get("diaryEntries")))
         letterboxd.log_entry(film_id, snap["rating"], day, rewatch,
                              like=snap["like"], review=snap["review"], tags=snap["tags"])
     except letterboxd.LetterboxdError as exc:
@@ -132,9 +135,10 @@ def process_pending() -> int:
                 "housekeeper", "letterboxd",
                 f"{ev.title}: " + ("rating" if snap["rating"] is not None else "watch")
                 + " sent to Letterboxd",
-                detail=f"POST /log-entries → 200 · "
+                detail=("PATCH /film/{id}/me" if day is None and not snap["review"]
+                        else "POST /log-entries") + " → 200 · "
                        f"{_stars(snap['rating']) + ' ★' if snap['rating'] is not None else 'no rating'} · "
-                       f"diaryDate {day} · rewatch={str(rewatch).lower()}"
+                       + ("no date" if day is None else f"diaryDate {day} · rewatch={str(rewatch).lower()}")
                        + _extras_detail(snap),
                 tmdb_id=ev.tmdb_id, title=ev.title, db=db,
             )

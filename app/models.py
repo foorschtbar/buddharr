@@ -89,8 +89,8 @@ class WatchEvent(Base):
     ``movies``): Radarr's MovieDelete webhook removes the ``movies`` row,
     but a rating still waiting for a Letterboxd retry must survive that.
 
-    ``state``: grace -> due -> asked_rating -> asked_delete ->
-    confirm_delete -> kept | deleted, or cancelled (reset to unwatched
+    ``state``: grace -> due -> asked_rating -> asked_date -> asked_stars ->
+    asked_extras -> asked_delete -> confirm_delete -> kept | deleted, or cancelled (reset to unwatched
     during the grace period).
     """
 
@@ -131,6 +131,13 @@ class WatchEvent(Base):
 
     # none | pending | sent | failed | skipped
     lb_status = Column(String, nullable=False, default="none")
+    # "Just watched": mark as watched on Letterboxd without a diary date
+    # (``watched_at`` then only says when the cycle was made).
+    lb_no_date = Column(Boolean, nullable=True)
+    # Diary date picked by the user instead of ``watched_at``.
+    lb_date = Column(DateTime, nullable=True)
+    # What was chosen in Telegram: "rate", "watched" or "delete".
+    tg_path = Column(String, nullable=True)
     lb_attempts = Column(Integer, nullable=False, default=0)
     lb_next_try = Column(DateTime, nullable=True)
     lb_error = Column(Text, nullable=True)

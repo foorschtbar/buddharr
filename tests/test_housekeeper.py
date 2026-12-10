@@ -26,6 +26,7 @@ def db(monkeypatch):
     monkeypatch.setattr(housekeeper, "SessionLocal", Session)
     monkeypatch.setattr(eventlog, "SessionLocal", Session)
     monkeypatch.setenv("WATCHED_GRACE_SECONDS", "300")
+    monkeypatch.setattr(jellyfin, "is_playing", lambda u, i: False)
     monkeypatch.setenv("JELLYFIN_USER_ID", "user-1")
     session = Session()
     yield session
@@ -166,6 +167,19 @@ def add_cycle(db, due_at, state="grace", item="item-1", tmdb=603):
 def test_due_cycle_still_watched_becomes_due(db, monkeypatch):
     ev = add_cycle(db, datetime.utcnow() - timedelta(seconds=1))
     monkeypatch.setattr(jellyfin, "get_movie_state", lambda u, i: st(True))
+    assert housekeeper.process_due() == 1
+    db.refresh(ev)
+    assert ev.state == "due"
+
+
+def test_due_cycle_waits_while_the_movie_is_still_playing(db, monkeypatch):
+    ev = add_cycle(db, datetime.utcnow() - timedelta(seconds=1))
+    monkeypatch.setattr(jellyfin, "get_movie_state", lambda u, i: st(True))
+    monkeypatch.setattr(jellyfin, "is_playing", lambda u, i: True)
+    assert housekeeper.process_due() == 0
+    db.refresh(ev)
+    assert ev.state == "grace"
+    monkeypatch.setattr(jellyfin, "is_playing", lambda u, i: False)
     assert housekeeper.process_due() == 1
     db.refresh(ev)
     assert ev.state == "due"

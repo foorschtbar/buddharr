@@ -45,17 +45,18 @@ def _iso(dt):
 class TransferRequest(BaseModel):
     ids: list[int]
     rating: Optional[int] = None     # half stars 1..10; None/0 = no rating, just "watched"
-    date_mode: str = "jellyfin"      # jellyfin | today | custom
+    date_mode: str = "jellyfin"      # jellyfin | today | custom | none
     date: Optional[str] = None       # YYYY-MM-DD for custom
     repeat: bool = False             # also log movies already sent (as rewatch)
     like: bool = False               # heart
     tags: list[str] = []
     review: Optional[str] = None     # only for a single movie
+    mark_played: bool = False        # also mark unwatched movies in Jellyfin
 
 
 class AskRequest(BaseModel):
     ids: list[int]
-    date_mode: str = "jellyfin"      # jellyfin | today | custom
+    date_mode: str = "jellyfin"      # jellyfin | today | custom | none
     date: Optional[str] = None       # YYYY-MM-DD for custom
     repeat: bool = False             # also ask for movies already sent (rewatch)
 
@@ -94,7 +95,8 @@ def movies():
                     "state": ev.state, "rating": ev.rating, "like": bool(ev.lb_like),
                     "has_review": bool(ev.lb_review),
                     "lb_status": ev.lb_status, "lb_error": ev.lb_error,
-                    "watched_at": _iso(ev.watched_at),
+                    "no_date": bool(ev.lb_no_date),
+                    "watched_at": _iso(ev.lb_date or ev.watched_at),
                 },
                 "lb_sent": m.tmdb_id in sent,
             })
@@ -189,6 +191,10 @@ def queue():
         db.close()
 
 
+def _date_note(mode: str, day: datetime) -> str:
+    return "no date" if mode == "none" else f"date {day:%Y-%m-%d} ({mode})"
+
+
 def _parse_day(text: str) -> datetime:
     try:
         return datetime.strptime(text, "%Y-%m-%d").replace(hour=12)
@@ -201,7 +207,7 @@ def transfer(req: TransferRequest):
     rating = req.rating or None
     if rating is not None and not 1 <= rating <= 10:
         raise HTTPException(status_code=400, detail="Rating must be 0.5 to 5 stars")
-    if req.date_mode not in ("jellyfin", "today", "custom"):
+    if req.date_mode not in ("jellyfin", "today", "custom", "none"):
         raise HTTPException(status_code=400, detail="Unbekannter Datumsmodus")
     if not letterboxd.configured():
         raise HTTPException(status_code=400, detail="Letterboxd is not configured")
@@ -215,7 +221,7 @@ def transfer(req: TransferRequest):
     if custom and custom > datetime.utcnow():
         raise HTTPException(status_code=400, detail="Das Datum liegt in der Zukunft")
 
-    queued, skipped = 0, []
+    queued, skipped, warnings = 0, [], []
     with housekeeper._lock:
         db = SessionLocal()
         try:
@@ -254,24 +260,55 @@ def transfer(req: TransferRequest):
                     state="imported", rating=rating, lb_status="pending",
                     lb_like=req.like or None, lb_review=review,
                     lb_tags=",".join(tags) or None,
+                    lb_no_date=req.date_mode == "none",
                 ))
                 log_event(
                     "housekeeper", "letterboxd",
                     f"{m.title}: queued for Letterboxd manually",
-                    detail=f"UI · {f'{rating / 2:g} ★' if rating else 'no rating'} · date {day:%Y-%m-%d} ({req.date_mode})"
+                    detail=f"UI · {f'{rating / 2:g} ★' if rating else 'no rating'} · {_date_note(req.date_mode, day)}"
                            + (" · ♥" if req.like else "")
                            + (f" · review {len(review)} chars" if review else "")
                            + (f" · Tags: {', '.join(tags)}" if tags else ""),
                     tmdb_id=m.tmdb_id, title=m.title, db=db,
                 )
                 queued += 1
+                # an unanswered Telegram question would log the movie twice
+                for open_ev in db.scalars(select(WatchEvent).where(
+                        WatchEvent.tmdb_id == m.tmdb_id, WatchEvent.lb_status == "none",
+                        WatchEvent.state.in_(housekeeper.OPEN_STATES),
+                        WatchEvent.state != "deleting")):
+                    open_ev.state = "cancelled"
+                if req.mark_played and not m.jf_played:
+                    problem = _mark_played(db, m, None if req.date_mode == "none" else day)
+                    if problem:
+                        warnings.append(problem)
             db.commit()
         except Exception:
             db.rollback()
             raise
         finally:
             db.close()
-    return {"queued": queued, "skipped": skipped}
+    return {"queued": queued, "skipped": skipped, "warnings": warnings}
+
+
+def _mark_played(db, m, day) -> Optional[str]:
+    """Mark ``m`` watched in Jellyfin. Runs under the Housekeeper lock and
+    records the new state, so it is not taken for a fresh watch and asked
+    about again. Returns a problem text or ``None``."""
+    try:
+        user_id = jellyfin.resolve_user_id() if jellyfin.jellyfin_configured() else None
+        if not (user_id and m.jf_item_id):
+            return "Not marked as watched in Jellyfin (movie or user unknown there)."
+        result = jellyfin.mark_played(user_id, m.jf_item_id, day)
+    except Exception as exc:  # noqa: BLE001 - the Letterboxd entry still goes out
+        log_event("housekeeper", "jellyfin", f"{m.title}: could not mark as watched",
+                  status="warn", detail=type(exc).__name__,
+                  tmdb_id=m.tmdb_id, title=m.title, db=db)
+        return "Could not mark the movie as watched in Jellyfin."
+    m.jf_played, m.jf_last_played = True, result["last_played"]
+    log_event("housekeeper", "jellyfin", f"{m.title}: marked as watched",
+              detail="UI · POST /UserPlayedItems", tmdb_id=m.tmdb_id, title=m.title, db=db)
+    return None
 
 
 @router.post("/api/housekeeper/ask")
@@ -279,7 +316,7 @@ def ask_via_telegram(req: AskRequest):
     """Start the Telegram rating flow for movies watched in the past: a ``due``
     cycle dated with the watch day, which the Housekeeper asks about on its
     next tick (rating, extras, then the usual Letterboxd entry)."""
-    if req.date_mode not in ("jellyfin", "today", "custom"):
+    if req.date_mode not in ("jellyfin", "today", "custom", "none"):
         raise HTTPException(status_code=400, detail="Unbekannter Datumsmodus")
     if not telegram.configured():
         raise HTTPException(status_code=400, detail="Telegram is not configured")
@@ -328,7 +365,7 @@ def ask_via_telegram(req: AskRequest):
                 log_event(
                     "housekeeper", "telegram",
                     f"{m.title}: rating question started manually",
-                    detail=f"UI · date {day:%Y-%m-%d} ({req.date_mode})",
+                    detail=f"UI · {_date_note(req.date_mode, day)}",
                     tmdb_id=m.tmdb_id, title=m.title, db=db,
                 )
                 queued += 1
@@ -403,6 +440,9 @@ def delete(req: IdsRequest):
                     for ev in db.scalars(select(WatchEvent).where(
                             WatchEvent.tmdb_id == tmdb,
                             WatchEvent.state.in_(housekeeper.OPEN_STATES))):
+                        if ev.lb_status == "none" and ev.state in (
+                                "asked_extras", "asked_delete", "confirm_delete"):
+                            ev.lb_status = "pending"   # answered, keep the entry
                         ev.state = "deleted"
                     row = db.get(Movie, movie_id)
                     if row is not None:

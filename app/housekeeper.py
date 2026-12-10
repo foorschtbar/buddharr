@@ -9,13 +9,15 @@ Detection (this module); the Telegram questions live in ``tgflow``:
   ``grace``. Marking it unwatched again during the grace period cancels
   the cycle (the "mark as watched, then reset the play state" trick).
 * When the grace period ends the state is re-checked against Jellyfin; if
-  the movie is still watched the cycle becomes ``due``.
+  the movie is still watched the cycle becomes ``due``. While it is still
+  in a player the cycle stays in ``grace``: Jellyfin marks a movie played
+  before it has ended.
 
 The first time a movie is seen only its state is recorded ("baseline") so
 the existing history never triggers a cycle.
 
-Everything is read-only towards Jellyfin; only the app's own SQLite
-database is written.
+Detection only reads from Jellyfin. The one write is "Rate / Watched" in the
+web UI, which marks the movie as played (see ``hkapi``).
 """
 import logging
 import os
@@ -34,7 +36,8 @@ logger = logging.getLogger("app.housekeeper")
 
 # Cycles that have not been cancelled or finished.
 OPEN_STATES = (
-    "grace", "due", "asked_rating", "asked_extras", "asked_delete",
+    "grace", "due", "asked_rating", "asked_date", "asked_other_date",
+    "asked_stars", "asked_extras", "asked_delete",
     "confirm_delete", "deleting",
 )
 # States before the user has been asked anything: a reset may still cancel.
@@ -269,6 +272,10 @@ def process_due() -> int:
                         jellyfin.get_movie_state(user_id, ev.jellyfin_item_id)
                         if ev.jellyfin_item_id else None
                     )
+                    # Jellyfin marks a movie played at 90 % (MaxResumePct),
+                    # so wait until the player is closed before asking
+                    if st and st["played"] and jellyfin.is_playing(user_id, ev.jellyfin_item_id):
+                        continue
                 except Exception as exc:  # noqa: BLE001 - retry next tick
                     _warn_once("due", "Housekeeper: Jellyfin check failed: %s", exc)
                     continue

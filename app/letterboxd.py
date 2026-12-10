@@ -304,14 +304,18 @@ def film_relationship(film_id: str) -> dict:
 def log_entry(film_id: str, half_stars: int | None, watched_on, rewatch: bool,
               like: bool = False, review: str | None = None, tags=None) -> str:
     """Create a diary entry. ``half_stars`` is 1..10, or ``None`` for a diary
-    entry without a rating; ``watched_on`` a date.
+    entry without a rating; ``watched_on`` a date, or ``None`` for "just
+    watched": no diary date (with a review an undated review is posted,
+    otherwise the film is only marked as watched and the return is ``""``).
     Optional: ``like`` (heart), ``review`` text and a list of ``tags``."""
     if half_stars is not None and not 1 <= half_stars <= 10:
         raise LetterboxdError("Rating outside 0.5 to 5", kind="client")
-    body = {
-        "filmId": film_id,
-        "diaryDetails": {"diaryDate": watched_on.isoformat(), "rewatch": bool(rewatch)},
-    }
+    if watched_on is None and not (review and review.strip()):
+        _mark_watched(film_id, half_stars, like)
+        return ""
+    body = {"filmId": film_id}
+    if watched_on is not None:
+        body["diaryDetails"] = {"diaryDate": watched_on.isoformat(), "rewatch": bool(rewatch)}
     if half_stars is not None:
         body["rating"] = half_stars / 2
     if like:
@@ -324,3 +328,19 @@ def log_entry(film_id: str, half_stars: int | None, watched_on, rewatch: bool,
     entry = _api("POST", "/log-entries", json_body=body) or {}
     entry = entry.get("logEntry", entry)
     return entry.get("id", "")
+
+
+def _mark_watched(film_id: str, half_stars: int | None, like: bool) -> None:
+    """Set watched (plus rating and like) on the film without a diary entry.
+    Tags belong to diary entries and reviews, so there are none here."""
+    body = {"watched": True}
+    if half_stars is not None:
+        body["rating"] = half_stars / 2
+    if like:
+        body["liked"] = True
+    data = _api("PATCH", f"/film/{film_id}/me", json_body=body) or {}
+    # this endpoint can answer 200 and still refuse a change
+    errors = [m for m in data.get("messages") or [] if m.get("type") == "Error"]
+    if errors:
+        raise LetterboxdError(
+            _scrub(str(errors[0].get("title") or errors[0].get("code"))[:200]), kind="client")

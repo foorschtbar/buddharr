@@ -243,18 +243,23 @@ For a single Jellyfin user and movies only. It needs the Jellyfin API
    state is recorded, so your existing history never triggers anything.
 2. A movie that turns *watched* (or is played again) opens a cycle with a
    grace period of `WATCHED_GRACE_SECONDS` (default 30). Marking it unwatched
-   again inside that window cancels the cycle.
-3. Afterwards the Telegram bot asks for a rating (½ to 5 stars, or skip). After
-   a rating it offers optional extras for the Letterboxd entry: tap **♥ Like**
-   and/or write a normal message to the bot, which becomes the **review text**
-   (the latest message counts). **Done** continues; if you do not answer, the
-   step finishes by itself after 15 minutes and the rating is sent as it is.
-   Then comes "Delete movie?"; deleting needs a second confirmation. Other
-   unanswered questions stay open; nothing happens on its own.
-4. The rating (with like and review) is queued for Letterboxd with the day you
-   marked the movie as watched as diary date. If you skip the rating, a diary
-   entry without stars is queued instead. A film you already logged is entered
-   as a rewatch. The delete question never waits for Letterboxd.
+   again inside that window cancels the cycle. While the movie is still
+   playing (or paused) the question waits, because Jellyfin marks it watched
+   at 90 %.
+3. Afterwards the Telegram bot asks what to do. Every step has **Back**.
+   - **★ Rate:** date, stars (½ to 5), then optional **♥ Like** and a review
+     text (any normal message to the bot), then "Delete movie?".
+   - **👁 Just watched:** date, then "Delete movie?".
+   - **🗑 Only delete:** one confirmation, nothing goes to Letterboxd.
+
+   The date is the detected day, another day (yesterday, a week ago or
+   `DD.MM.YYYY`) or no date. Deleting always needs a confirmation. **Rate /
+   Watched** in the web UI has the same steps and also marks an unwatched
+   movie as watched in Jellyfin.
+4. The Letterboxd entry is queued when you finish with **Keep** or the
+   confirmed delete. If the like/review or delete question stays open for 15
+   minutes it is queued as it is. With a date it is a diary entry (a rewatch if
+   the film is already logged), without one the film is only marked as watched.
 5. Delete = Radarr `DELETE /movie/{id}?deleteFiles=true&addImportExclusion=true`.
    Buddharr checks the TMDB id first, verifies the movie is on the exclusion
    list afterwards and then tells Jellyfin to drop the item.

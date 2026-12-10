@@ -246,6 +246,35 @@ def get_movie_state(user_id: str, item_id: str):
     return _state_from_item(items[0]) if items else None
 
 
+def is_playing(user_id: str, item_id: str) -> bool:
+    """Whether the user has the item in a player right now (paused counts).
+    Raises when Jellyfin cannot be asked."""
+    resp = requests.get(f"{_base_url()}/Sessions", headers=_headers(), timeout=15)
+    resp.raise_for_status()
+    return any(
+        s.get("UserId") == user_id
+        and (s.get("NowPlayingItem") or {}).get("Id") == item_id
+        for s in resp.json()
+    )
+
+
+def mark_played(user_id: str, item_id: str, played_at=None) -> dict:
+    """Mark a movie as watched for the user. ``played_at`` is naive UTC.
+    Returns Jellyfin's user data (``last_played``); raises on failure."""
+    params = {"userId": user_id}
+    if played_at:
+        params["datePlayed"] = played_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    resp = requests.post(f"{_base_url()}/UserPlayedItems/{item_id}",
+                         params=params, headers=_headers(), timeout=15)
+    if resp.status_code == 404:   # Jellyfin before 10.9
+        params.pop("userId")
+        resp = requests.post(f"{_base_url()}/Users/{user_id}/PlayedItems/{item_id}",
+                             params=params, headers=_headers(), timeout=15)
+    resp.raise_for_status()
+    data = resp.json() or {}
+    return {"last_played": parse_jellyfin_date(data.get("LastPlayedDate"))}
+
+
 def notify_media_deleted(path) -> bool:
     """Tell Jellyfin a movie's files are gone so it drops the item soon (the
     same call Radarr's Jellyfin connection makes), falling back to a library

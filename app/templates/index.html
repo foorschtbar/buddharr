@@ -168,12 +168,11 @@ dialog p.msg { white-space: pre-line; margin: 0; }
 .rateinfo .score { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; color: var(--text); }
 .rateinfo .overview { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin: 6px 0 0; }
 @media (max-width: 640px) { .ratelayout { flex-direction: column; } .ratecover { width: 140px; } }
-.rateform { display: grid; gap: 10px; margin-top: 12px; }
-.rateform label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
-.rateform label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); }
-.rateform label.check.danger { color: var(--err); }
-.rateform select, .rateform input[type=text], .rateform input[type=date], .rateform textarea { width: 100%; box-sizing: border-box; }
-.rateform textarea { font: inherit; padding: 7px 10px; background: var(--panel-2); color: var(--text);
+.rtstep { display: grid; gap: 8px; margin-top: 14px; }
+.rtstep p { margin: 0; white-space: pre-line; }
+.rtstep .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.rtstep .row > * { flex: 1; min-width: 0; }
+.rtstep textarea { font: inherit; padding: 7px 10px; background: var(--panel-2); color: var(--text);
   border: 1px solid var(--border); border-radius: 6px; resize: vertical; }
 #rtErr { color: var(--err); font-size: 13px; margin: 10px 0 0; white-space: pre-line; }
 button.small { padding: 2px 9px; font-size: 12px; margin-top: 6px; }
@@ -254,7 +253,7 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <div class="toolbar" style="margin-top:12px">
 <label class="datesel">Rating
 <select id="hkRating">
-<option value="0" selected>no rating (just watched)</option><option value="1">½</option><option value="2">★</option><option value="3">★½</option>
+<option value="0" selected>no rating</option><option value="1">½</option><option value="2">★</option><option value="3">★½</option>
 <option value="4">★★</option><option value="5">★★½</option><option value="6">★★★</option>
 <option value="7">★★★½</option><option value="8">★★★★</option><option value="9">★★★★½</option>
 <option value="10">★★★★★</option>
@@ -264,6 +263,7 @@ button.destructive:hover:not(:disabled) { background: #f0645c; border-color: #f0
 <option value="jellyfin">last watched (Jellyfin)</option>
 <option value="today">today</option>
 <option value="custom">custom date …</option>
+<option value="none">no date (just watched)</option>
 </select></label>
 <input type="date" id="hkDay" hidden aria-label="Date">
 <label class="datesel"><input type="checkbox" id="hkRepeat"> also already transferred (as rewatch)</label>
@@ -306,35 +306,13 @@ This cannot be undone.</p>
 <div class="ratemain">
 <h2 id="rtTitle">Rate</h2>
 <div class="rateinfo" id="rtInfo"></div>
-<div class="rateform">
-<label>Rating
-<select id="rtRating">
-<option value="0">no rating (just watched)</option>
-<option value="1">½</option><option value="2">★</option><option value="3">★½</option>
-<option value="4">★★</option><option value="5">★★½</option><option value="6">★★★</option>
-<option value="7">★★★½</option><option value="8">★★★★</option><option value="9">★★★★½</option>
-<option value="10">★★★★★</option>
-</select></label>
-<label>Date
-<select id="rtDate" onchange="document.getElementById('rtDay').hidden = this.value !== 'custom'">
-<option value="jellyfin">last watched (Jellyfin)</option>
-<option value="today">today</option>
-<option value="custom">custom date …</option>
-</select>
-<input type="date" id="rtDay" hidden aria-label="Date"></label>
-<label class="check"><input type="checkbox" id="rtLike"> ♥ Like</label>
-<label class="check"><input type="checkbox" id="rtRepeat"> Log again as rewatch (already transferred)</label>
-<label>Tags <input type="text" id="rtTags" placeholder="comma separated"></label>
-<label class="check danger" title="Only for Transfer; with Ask in Telegram the bot asks about deleting itself"><input type="checkbox" id="rtDelete"> Delete from Radarr afterwards (files + exclusion list)</label>
-<label>Review <textarea id="rtReview" rows="4" placeholder="optional"></textarea></label>
-</div>
+<div id="rtStep" class="rtstep"></div>
 <p id="rtErr" hidden></p>
 </div>
 </div>
 <div class="actions">
-<button onclick="document.getElementById('rateDialog').close()">Cancel</button>
-<button id="rtAsk" onclick="hkRateAsk(this)" title="The bot asks for the rating in Telegram instead; only the date setting is used">Ask in Telegram</button>
-<button id="rtGo" class="primary" onclick="hkRateGo(this)">Transfer to Letterboxd</button>
+<button id="rtAsk" onclick="hkRateAsk(this)" title="The bot asks in Telegram instead">Ask in Telegram</button>
+<button onclick="document.getElementById('rateDialog').close()">Close</button>
 </div>
 </dialog>
 </section>
@@ -973,7 +951,8 @@ async function postJSON(url, body) {
 
 // ---- housekeeper ---------------------------------------------------------
 let hkJf = "", hkMovies = [], hkFiltered = [], hkShown = 100, hkSel = new Set();
-const HK_STATE = {grace: "grace period", due: "due now", asked_rating: "asking for rating",
+const HK_STATE = {grace: "grace period", due: "due now", asked_rating: "asking what to do",
+    asked_date: "asking for date", asked_other_date: "asking for date", asked_stars: "asking for rating",
     asked_extras: "asking for review/like",
     asked_delete: "asking to delete", confirm_delete: "waiting for confirmation",
     deleting: "deleting", kept: "kept", deleted: "deleted", cancelled: "discarded",
@@ -1062,8 +1041,8 @@ function hkRender(reset, more) {
 <div class="meta links">${hkLinks(m)}</div></div></div></td>
 <td>${jf}${m.last_played ? `<div class="meta">last ${when(m.last_played)}</div>` : ""}</td>
 <td>${lbCell}${rating}${err}</td>
-<td>${c ? esc(HK_STATE[c.state] || c.state) + `<div class="meta">${when(c.watched_at)}</div>` : "—"}</td>
-<td><button class="small" onclick="hkRate(${m.id})">Rate</button></td>
+<td>${c ? esc(HK_STATE[c.state] || c.state) + `<div class="meta">${c.no_date ? "no date" : when(c.watched_at)}</div>` : "—"}</td>
+<td><button class="small" onclick="hkRate(${m.id})">${m.played ? "Rate" : "Rate / Watched"}</button></td>
 </tr>`;
     });
     document.getElementById("hkBody").innerHTML = rows.join("") ||
@@ -1105,11 +1084,12 @@ function hkPlan(m, mode, custom, repeat) {
     if (!m.tmdb_id) return skip("no TMDB ID");
     if (m.cycle && m.cycle.lb_status === "pending") return skip("already waiting to transfer");
     if (m.lb_sent && !repeat) return skip("already transferred");
-    if (mode === "custom") p.date = new Date(custom + "T12:00:00").toLocaleDateString("en-GB");
+    if (mode === "none") p.date = "no date";
+    else if (mode === "custom") p.date = new Date(custom + "T12:00:00").toLocaleDateString("en-GB");
     else if (mode === "today") p.date = new Date().toLocaleDateString("en-GB");
     else if (m.last_played) p.date = day(m.last_played);
     else return skip("no Jellyfin date");
-    if (m.lb_sent) p.note = "Rewatch";
+    if (m.lb_sent && mode !== "none") p.note = "Rewatch";
     return p;
 }
 
@@ -1141,7 +1121,7 @@ async function hkTransfer(btn) {
         return;
     }
     if (!await askConfirm(
-        `${n} movie(s) will be added to your Letterboxd diary` +
+        `${n} movie(s) will be ${mode === "none" ? "marked as watched on Letterboxd" : "added to your Letterboxd diary"}` +
         (skipped ? `, ${skipped} skipped` : "") + ".\n" +
         "The transfer runs in the background, about one movie every 30 seconds, so Letterboxd does not throttle.",
         {title: "Transfer to Letterboxd?", ok: "Transfer", cancel: "Cancel", html: table})) return;
@@ -1167,31 +1147,108 @@ async function hkTransfer(btn) {
 let hkCfg = {};
 let rtId = null;
 
+let rt = null, rtHist = [];   // choices in the rate dialog, and the steps before
+
 function hkRate(id) {
     const m = hkMovies.find(x => x.id === id);
     if (!m) return;
     rtId = id;
+    rt = {step: "start", path: null, mode: null, date: null, stars: 0, like: false, tags: "", review: ""};
+    rtHist = [];
     document.getElementById("rtTitle").textContent = m.title + (m.year ? ` (${m.year})` : "");
-    document.getElementById("rtRating").value = "0";   // default: no rating
-    document.getElementById("rtDate").value = m.last_played ? "jellyfin" : "today";
-    document.getElementById("rtDay").hidden = true;
-    document.getElementById("rtDay").value = "";
-    document.getElementById("rtLike").checked = false;
-    document.getElementById("rtDelete").checked = false;
-    document.getElementById("rtDelete").disabled = !hkCfg.radarr;
-    document.getElementById("rtRepeat").checked = !!m.lb_sent;
-    document.getElementById("rtTags").value = "";
-    document.getElementById("rtReview").value = "";
     document.getElementById("rtErr").hidden = true;
-    document.getElementById("rtGo").disabled = !hkCfg.letterboxd;
-    document.getElementById("rtAsk").disabled = !hkCfg.telegram;
     const img = document.getElementById("rtCover");
     img.hidden = true;
     img.onload = () => { img.hidden = false; };
     img.onerror = () => { img.hidden = true; };
     img.src = m.jf_item_id ? `${ROOT}/api/cover/${m.id}?w=500` : "";
     rtInfo(m);
+    rtDraw();
     document.getElementById("rateDialog").showModal();
+}
+
+function rtGoTo(step, patch) {
+    rtHist.push({...rt});
+    Object.assign(rt, patch || {}, {step});
+    rtError("");
+    rtDraw();
+}
+function rtBack() {
+    if (!rtHist.length) return;
+    rt = rtHist.pop();
+    rtError("");
+    rtDraw();
+}
+function rtDate(mode, date = null) {
+    rtGoTo(rt.path === "rate" ? "stars" : "after", {mode, date});
+}
+
+const rtDaysAgo = n => { const d = new Date(Date.now() - n * 864e5);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
+// A date as shown in the dialog; today's is marked.
+const rtNow = () => new Date().toISOString().slice(0, -1);   // day() adds the Z itself
+const rtDay = v => day(v) + (day(v) === day(rtNow()) ? " (today)" : "");
+
+function rtSummary(m) {
+    const when = rt.mode === "none" ? "no date" : rt.mode === "jellyfin" ? rtDay(m.last_played)
+        : rt.mode === "today" ? rtDay(rtNow()) : rt.mode === "custom" ? rtDay(rt.date + "T12:00:00") : "";
+    return [rt.stars ? stars(rt.stars) : "", rt.like ? "♥" : "", rt.review ? "Review" : "", when]
+        .filter(Boolean).join(" · ");
+}
+
+function rtDraw() {
+    const m = hkMovies.find(x => x.id === rtId);
+    const box = document.getElementById("rtStep");
+    box.textContent = "";
+    const el = (tag, text) => { const e = document.createElement(tag); if (text != null) e.textContent = text; return e; };
+    const button = (text, fn, cls, off) => { const b = el("button", text); b.type = "button";
+        b.className = cls || ""; b.disabled = !!off; b.onclick = () => fn(b); return b; };
+    const row = (...items) => { const r = el("div"); r.className = "row"; r.append(...items); box.append(r); };
+    const say = text => box.append(el("p", [rtSummary(m), text].filter(Boolean).join("\n")));
+    document.getElementById("rtAsk").hidden = rt.step !== "start";
+    document.getElementById("rtAsk").disabled = !hkCfg.telegram;
+
+    if (rt.step === "start") {
+        say("What do you want to do?");
+        row(button("★ Rate", () => rtGoTo("date", {path: "rate"}), "", !hkCfg.letterboxd));
+        row(button("👁 Just watched", () => rtGoTo("date", {path: "watched"}), "", !hkCfg.letterboxd));
+        row(button("🗑 Only delete", () => rtGoTo("confirm", {path: "delete"}), "danger", !hkCfg.radarr));
+        return;
+    }
+    if (rt.step === "date") {
+        say("When did you watch it?");
+        row(m.last_played ? button(`📅 ${rtDay(m.last_played)} · Jellyfin`, () => rtDate("jellyfin"))
+            : button(`📅 ${rtDay(rtNow())}`, () => rtDate("today")));
+        row(button("🗓 Other date", () => rtGoTo("other")));
+        row(button("∅ No date", () => rtDate("none")));
+    } else if (rt.step === "other") {
+        say("Which day?");
+        row(button("Yesterday", () => rtDate("custom", rtDaysAgo(1))), button("A week ago", () => rtDate("custom", rtDaysAgo(7))));
+        const input = el("input"); input.type = "date"; input.max = rtDaysAgo(0); input.setAttribute("aria-label", "Date");
+        row(input, button("Use this date", () => input.value && input.value <= input.max
+            ? rtDate("custom", input.value) : rtError("Please pick a date that is not in the future.")));
+    } else if (rt.step === "stars") {
+        say("How many stars?");
+        for (let i = 1; i <= 10; i += 2)
+            row(...[i, i + 1].map(n => button(stars(n), () => rtGoTo("extras", {stars: n}))));
+    } else if (rt.step === "extras") {
+        say("Like, tags and review are optional.");
+        row(button(rt.like ? "♥ Liked ✓" : "♥ Like", () => { rt.like = !rt.like; rtDraw(); }));
+        const tags = el("input"); tags.type = "text"; tags.placeholder = "Tags, comma separated";
+        tags.value = rt.tags; tags.oninput = () => rt.tags = tags.value; row(tags);
+        const review = el("textarea"); review.rows = 4; review.placeholder = "Review";
+        review.value = rt.review; review.oninput = () => rt.review = review.value; row(review);
+        row(button("Done ✓", () => rtGoTo("after"), "primary"));
+    } else if (rt.step === "after") {
+        say((m.lb_sent && rt.mode !== "none" ? "Already on Letterboxd, logged as rewatch.\n" : "") + "Delete the movie?");
+        row(button("✅ Keep", b => rtFinish(b, false), "primary"),
+            button("🗑 Delete", () => rtGoTo("confirm"), "danger", !hkCfg.radarr));
+    } else if (rt.step === "confirm") {
+        say("Really delete? The movie is removed from Radarr together with its files and added to the import exclusion list. This cannot be undone.");
+        row(button("Yes, delete it", b => rtFinish(b, true), "destructive"));
+    }
+    row(button("← Back", rtBack));
 }
 
 // When it was watched: Jellyfin's last play, plus the last Letterboxd/Telegram cycle if any.
@@ -1199,7 +1256,7 @@ function rtWatched(m) {
     const bits = [];
     if (m.last_played) bits.push(`watched ${when(m.last_played)} (Jellyfin)`);
     else if (m.known) bits.push("not watched in Jellyfin");
-    if (m.cycle && m.cycle.watched_at && m.cycle.watched_at !== m.last_played)
+    if (m.cycle && m.cycle.watched_at && !m.cycle.no_date && m.cycle.watched_at !== m.last_played)
         bits.push(`last diary date ${day(m.cycle.watched_at)}`);
     return bits.length ? `<div class="watched">${esc(bits.join(" · "))}</div>` : "";
 }
@@ -1231,61 +1288,52 @@ function rtError(text) {
     e.textContent = text; e.hidden = !text;
 }
 
-function rtDateArgs() {
-    const mode = document.getElementById("rtDate").value;
-    const date = document.getElementById("rtDay").value;
-    if (mode === "custom" && !date) { rtError("Please pick a date."); return null; }
-    return {date_mode: mode, date: date || null};
-}
+function rtClose() { document.getElementById("rateDialog").close(); }
 
-async function rtSend(btn, path, body, del = false) {
+// The last step: only now is anything sent.
+async function rtFinish(btn, del) {
     rtError("");
     markBusy(btn, true);
+    let problems = [];
     try {
-        const res = await postJSON(`${ROOT}/api/housekeeper/${path}`, body);
-        if (res.skipped && res.skipped.length) { rtError(res.skipped.map(s => s.reason).join("\n")); }
-        else {
-            let problem = "";
-            if (del) {   // the entry is queued; now remove the movie like the Telegram flow does
-                try {
-                    const r = (await postJSON(`${ROOT}/api/housekeeper/delete`, {ids: [rtId]})).results[0] || {};
-                    if (r.status === "error") problem = `Queued for Letterboxd, but deleting failed: ${r.error}`;
-                    else if (r.exclusion === false) problem = "Deleted, but not found on the exclusion list. Please check Radarr.";
-                } catch (e) { problem = `Queued for Letterboxd, but deleting failed: ${e.message}`; }
-            }
-            document.getElementById("rateDialog").close();
-            await hkLoad();
-            if (problem) await askInfo(problem, {title: "Delete"});
+        if (rt.path !== "delete") {
+            const res = await postJSON(`${ROOT}/api/housekeeper/transfer`, {
+                ids: [rtId], rating: rt.stars || null, date_mode: rt.mode, date: rt.date,
+                repeat: true, mark_played: true, like: rt.like,
+                tags: rt.tags.split(",").map(t => t.trim()).filter(Boolean),
+                review: rt.review.trim() || null});
+            if (res.skipped.length) { rtError(res.skipped.map(s => s.reason).join("\n")); markBusy(btn, false); return; }
+            problems = res.warnings || [];
         }
+        if (del) {   // like the Telegram flow does
+            try {
+                const r = (await postJSON(`${ROOT}/api/housekeeper/delete`, {ids: [rtId]})).results[0] || {};
+                if (r.status === "error") problems.push(`Deleting failed: ${r.error}`);
+                else if (r.exclusion === false) problems.push("Deleted, but not found on the exclusion list. Please check Radarr.");
+            } catch (e) { problems.push(`Deleting failed: ${e.message}`); }
+        }
+        rtClose();
+        await hkLoad();
+        if (problems.length) await askInfo(problems.join("\n"), {title: "Please check"});
     } catch (e) {
         if (e.message !== "login") rtError("Error: " + e.message);
     }
     markBusy(btn, false);
 }
 
-async function hkRateGo(btn) {
-    const d = rtDateArgs();
-    if (!d) return;
-    const del = document.getElementById("rtDelete").checked;
-    if (del) {
-        const m = hkMovies.find(x => x.id === rtId);
-        if (!await askConfirm(`${m ? m.title : "The movie"} is removed from Radarr together with its files and added to the import exclusion list. This cannot be undone.`,
-            {title: "Delete from Radarr?", ok: "Transfer and delete", danger: true})) return;
+async function hkRateAsk(btn) {
+    const m = hkMovies.find(x => x.id === rtId);
+    rtError("");
+    markBusy(btn, true);
+    try {
+        const res = await postJSON(`${ROOT}/api/housekeeper/ask`,
+            {ids: [rtId], date_mode: m.last_played ? "jellyfin" : "today", repeat: true});
+        if (res.skipped.length) rtError(res.skipped.map(s => s.reason).join("\n"));
+        else { rtClose(); await hkLoad(); }
+    } catch (e) {
+        if (e.message !== "login") rtError("Error: " + e.message);
     }
-    const review = document.getElementById("rtReview").value.trim();
-    rtSend(btn, "transfer", {
-        ids: [rtId], rating: Number(document.getElementById("rtRating").value) || null, ...d,
-        repeat: document.getElementById("rtRepeat").checked,
-        like: document.getElementById("rtLike").checked,
-        tags: document.getElementById("rtTags").value.split(",").map(t => t.trim()).filter(Boolean),
-        review: review || null,
-    }, del);
-}
-
-function hkRateAsk(btn) {
-    const d = rtDateArgs();
-    if (!d) return;
-    rtSend(btn, "ask", {ids: [rtId], ...d, repeat: document.getElementById("rtRepeat").checked});
+    markBusy(btn, false);
 }
 
 async function hkAsk(btn) {
@@ -1305,7 +1353,7 @@ async function hkAsk(btn) {
     if (!n) { await askInfo("None of the selected movies can be asked about.", {title: "Nothing to ask", html: table}); return; }
     if (!await askConfirm(
         `${n} movie(s): the bot asks for the rating in Telegram (at most 3 per Housekeeper tick). ` +
-        "The diary entry gets the date shown.",
+        (mode === "none" ? "No diary date is set." : "The diary entry gets the date shown."),
         {title: "Ask in Telegram?", ok: "Ask", cancel: "Cancel", html: table})) return;
     markBusy(btn, true);
     try {

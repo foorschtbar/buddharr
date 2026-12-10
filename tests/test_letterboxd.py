@@ -187,6 +187,27 @@ def test_log_entry_sends_rating_date_and_rewatch(lb):
     assert lb.calls[-1]["method"] == "POST" and lb.calls[-1]["path"] == "/log-entries"
 
 
+def test_without_a_date_the_film_is_only_marked_watched(lb):
+    lb.queue = [FakeResp(200, TOKEN), FakeResp(200, {"data": {}, "messages": []})]
+    assert letterboxd.log_entry("9EhI", 7, None, False) == ""
+    call = lb.calls[-1]
+    assert call["method"] == "PATCH" and call["path"] == "/film/9EhI/me"
+    assert call["json"] == {"watched": True, "rating": 3.5}
+
+
+def test_without_a_date_a_review_has_no_diary_details(lb):
+    lb.queue = [FakeResp(200, TOKEN), FakeResp(200, {"id": "a"})]
+    letterboxd.log_entry("F", None, None, False, review="Toll")
+    assert lb.calls[-1]["path"] == "/log-entries" and "diaryDetails" not in lb.calls[-1]["json"]
+
+
+def test_refused_watched_mark_is_an_error(lb):
+    lb.queue = [FakeResp(200, TOKEN), FakeResp(200, {"messages": [{"type": "Error", "title": "no"}]})]
+    with pytest.raises(letterboxd.LetterboxdError) as e:
+        letterboxd.log_entry("F", None, None, False)
+    assert e.value.kind == "client"
+
+
 def test_out_of_range_rating_is_rejected_before_any_request(lb):
     for bad in (0, 11):
         with pytest.raises(letterboxd.LetterboxdError) as e:
